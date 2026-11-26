@@ -33,7 +33,7 @@ app = Celery(
         "crawler.sara_task_Comm_daily",  # 共用股票資料
         "crawler.sara_task_Cnyes_eps",   # 預估盈餘成長率
         "crawler.sara_task_Annual_eps",   # 全年EPS  
-        "crawler.sara_task_Peg",         # 主題一PEG
+        # "crawler.sara_task_Peg",         # 主題一PEG
         # "crawler.tasks_crawler_finmind_duplicate",  # FinMind 重複資料檢查任務
         # "crawler.tasks_crawler_finmind_mongo",  # FinMind 爬蟲寫入 MongoDB（補充F）
     ],

@@ -1,7 +1,10 @@
-from urllib.parse import quote_plus  # 密碼含 @ : % 等符號時要先做 URL 編碼才能進連線字串
-import pandas as pd
-import requests
 from sqlalchemy import create_engine  # 建立資料庫連線的工具（SQLAlchemy）
+from sqlalchemy import BigInteger, Column, Date, DateTime, Float, MetaData, String, Table, VARCHAR, CHAR
+# from sqlalchemy.dialects.mysql import (
+#     insert,
+# )  # 專用於 MySQL 的 insert 語法，可支援 on_duplicate_key_update
+from sqlalchemy.dialects.mysql import insert
+from urllib.parse import quote_plus  # 密碼含 @ : % 等符號時要先做 URL 編碼才能進連線字串
 from crawler.config import (
     GCP_PROJECT_ID,
     MYSQL_ACCOUNT,
@@ -12,29 +15,21 @@ from crawler.config import (
 )
 from crawler.sara_worker import app
 #=== sara
-import os
-import json
-import ssl
+import os, json, ssl, re, time, math, requests
 import urllib.request as req
 import pandas as pd
-import math
 
 #=== 預估盈餘成長率
-import json
-import re
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
-import requests
-# from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup
 #=== 讀取/創建資料夾
 from pathlib import Path
 #=== 自訂檔
 from crawler import sara_common
 
-@app.task()
 
-def upload_data_to_mysql(df: pd.DataFrame):
+def upload_data_to_mysql_duplicate(df: pd.DataFrame):
     # 定義資料庫連線字串（MySQL 資料庫）
     # mysql+pymysql 是「用 pymysql 這個驅動連 MySQL」
     # 格式：mysql+pymysql://使用者:密碼@主機:port/資料庫名稱
@@ -48,31 +43,47 @@ def upload_data_to_mysql(df: pd.DataFrame):
     #engine = create_engine(address, echo=True)  # 除錯時：在終端機顯示 SQL 和交易紀錄
     #to_sql背後 = 開交易 → 檢查表 →（必要時）建表 → 參數化 INSERT → COMMIT。
     # 看過一次這個 log，「to_sql 是魔法」。確認完記得把echo關回去——正式跑爬蟲時它會把 log 洗到看不見重點。
-          
+    metadata = MetaData()
+    stock_price_table = Table(
+        "Comm_daily",  # 資料表名稱
+        metadata,
+        Column("公司代號", VARCHAR(10), primary_key=True),  # 主鍵1 
+        Column("日期", Date, primary_key=True),            # 主鍵2
+        Column("公司名稱", VARCHAR(255)),
+        Column("收盤價",  Float),
+        Column("最低價", Float),
+    )
+    # ✅ 自動建立資料表（如果不存在才建立）
+    # 兩個任務可能同時執行：A 建表的瞬間 B 也在建，B 會撞 1050 Table already exists
+    # 表已存在就是我們要的狀態，所以吞掉這個錯誤繼續往下寫入         
+    try:
+        metadata.create_all(engine)
+    except Exception as e:
+        print(f"建立 Comm_daily 失敗：{e}")
+        raise
+    
+    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
+    for _, row in df.iterrows():    #不想要index,所以用_
+        # 準備插入這一列
+        # dict: "2330", "date": "2024-01-02", "close": 593.0, ...}
+        # 把這個 dict展開成 values，等同 values(stock_id="2330", date="2024-01-02", ...)
+        insert_stmt = insert(stock_price_table).values(**row.to_dict())
 
-    # 多個 worker 同時首次寫入時，可能同時嘗試建表導致衝突
-    # 第一次失敗後重試一次即可（表已被另一個 worker 建好）
-    # 把整個 DataFrame 附加到 TaiwanStockPrice 表；表不存在會自動建立
-    try:   # 第一次寫入執行這段 如果失敗 執行except Exception:
-        df.to_sql(
-            "TaiwanStockPrice",  #表名
-            con=engine,          #會一直開著 不用每寫一筆就開關一次連線            
-            if_exists="append",  #如果表已存在，就把資料附加上去（表不存在會自動建立）
-                                 #append 是「一直往後加」會產生重複資料
-                                 #replace" 整個取代清掉舊資料
-            index=False,         #不要把DataFrame的列索引也寫進去, 建表時index/primary通常就建好了
-            #chunksize=          #每批寫幾筆（預設一次全寫）大 DataFrame（十萬筆以上）建議設 1000~5000，避免單一巨大 INSERT 撐爆記憶體
-            #method=        #None(逐筆INSERT) / multi(多筆合併成一句),資料量大時 "multi" + chunksize 通常快很多
-        )
-    except Exception:
-        df.to_sql(
-            "TaiwanStockPrice",
-            con=engine,
-            if_exists="append",
-            index=False,
-            # chunksize:3000    #每批寫幾筆（預設一次全寫）避免單一巨大 INSERT 撐爆記憶體
+        # on_duplicate_key_update是MySQL專屬語法 所有欄位都更新成新值,「主鍵撞到時不要報錯，別製造重複 改成更新 不存在則正常插入 這就是冪等
+        # insert_stmt.inserted[欄位名]：代表「這次原本要插入的新值」（MySQL upsert 的固定寫法）
+        # dict comprehension 對表的每一個欄位都寫一條「欄位 = 新值」
+        update_stmt = insert_stmt.on_duplicate_key_update(  
+            **{
+                col.name: insert_stmt.inserted[col.name]
+                for col in stock_price_table.columns
+            }
         )
 
+        # 執行 SQL 語句，寫入資料庫
+        with engine.begin() as conn:  #在一個交易（transaction）裡執行，確保寫入的完整性。
+            conn.execute(update_stmt)
+    #=====冪等 SQL end  
+    
 
 def upload_data_to_bigquery_raw(df: pd.DataFrame):
     # 雙寫的 BigQuery 半邊: 抓完的資料直接 append 進 raw 層（手冊15 詳細介紹）
@@ -161,6 +172,7 @@ def start_clean(df2_common):
     )
     return df2_common
 
+
 def verify(df2_common):
         #==== 是否有重複
         is_repeat = df2_common.loc[ (df2_common['公司名稱']=='主動國泰動能高息') &
@@ -223,14 +235,16 @@ def Comm_Daily_All():
     df2_common = start_clean(df2_common)
     #驗證清理
     is_repeat, is_null, is_date, has_leading_space, has_trailing_space =  verify(df2_common) 
-    #存檔
+    
+    
+    #===== 存檔
     file_path = sara_common.save_cleancsv(df2_common, index=0)
     
+    if df2_common.empty:        #檢查 DataFrame 是不是空的(沒有任何一筆資料)
+        raise ValueError("MySQL 寫入中止：清理後沒有資料")
+    else:
+        upload_data_to_mysql_duplicate(df2_common) 
+        print('Comm_daily 寫入 SQL 成功')   
     
-    # # 雙寫: 同一份資料寫 MySQL（營運用）＋ BigQuery raw 層（分析用）
-    # upload_data_to_mysql(df)
-    # upload_data_to_bigquery_raw(df)
-    # # 手冊16 Spanner 體驗: 有設 SPANNER_INSTANCE 才會多寫一份
-    # upload_data_to_spanner_if_configured(df) 
     
  

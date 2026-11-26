@@ -52,7 +52,7 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
         # 把這個 dict展開成 values，等同 values(stock_id="2330", date="2024-01-02", ...)
         insert_stmt = insert(stock_price_table).values(**row.to_dict())
 
-        # on_duplicate_key_update所有欄位都更新成新值,「主鍵撞到時不要報錯，別製造重複 改成更新 不存在則正常插入 這就是冪等
+        # on_duplicate_key_update是MySQL專屬語法 所有欄位都更新成新值,「主鍵撞到時不要報錯，別製造重複 改成更新 不存在則正常插入 這就是冪等
         # insert_stmt.inserted[欄位名]：代表「這次原本要插入的新值」（MySQL upsert 的固定寫法）
         # dict comprehension 對表的每一個欄位都寫一條「欄位 = 新值」
         update_stmt = insert_stmt.on_duplicate_key_update(  

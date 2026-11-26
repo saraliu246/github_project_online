@@ -58,10 +58,10 @@ def upload_data_to_mysql(df: pd.DataFrame):
 
     # 多個 worker 同時首次寫入時，可能同時嘗試建表導致衝突
     # 第一次失敗後重試一次即可（表已被另一個 worker 建好）
-    # 把整個 DataFrame 附加到 TaiwanStockPrice 表；表不存在會自動建立
+    # 把整個 DataFrame 附加到TaiwanStockPrice_duplicate表；表不存在會自動建立
     try:   # 第一次寫入執行這段 如果失敗 執行except Exception:
         df.to_sql(
-            "TaiwanStockPrice",  #表名
+            "TaiwanStockPrice_duplicate",  #表名
             con=engine,             #會一直開著 不用每寫一筆就開關一次連線            
             if_exists="append",     #如果表已存在，就把資料附加上去（表不存在會自動建立）
                                     #append 是「一直往後加」會產生重複資料
@@ -70,7 +70,7 @@ def upload_data_to_mysql(df: pd.DataFrame):
         )
     except Exception:
         df.to_sql(
-            "TaiwanStockPrice",
+            "TaiwanStockPrice_duplicate",
             con=engine,
             if_exists="append",
             index=False,

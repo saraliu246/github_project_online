@@ -1,7 +1,10 @@
-from urllib.parse import quote_plus  # 密碼含 @ : % 等符號時要先做 URL 編碼才能進連線字串
-import pandas as pd
-import requests
 from sqlalchemy import create_engine  # 建立資料庫連線的工具（SQLAlchemy）
+from sqlalchemy import BigInteger, Column, Date, DateTime, Float, MetaData, String, Table, VARCHAR, CHAR
+# from sqlalchemy.dialects.mysql import (
+#     insert,
+# )  # 專用於 MySQL 的 insert 語法，可支援 on_duplicate_key_update
+from sqlalchemy.dialects.mysql import insert
+from urllib.parse import quote_plus  # 密碼含 @ : % 等符號時要先做 URL 編碼才能進連線字串
 from crawler.config import (
     GCP_PROJECT_ID,
     MYSQL_ACCOUNT,
@@ -12,25 +15,19 @@ from crawler.config import (
 )
 from crawler.sara_worker import app
 #=== sara
-import os
-import json
-import ssl
+import os, json, ssl, re, time, math, requests
 import urllib.request as req
 import pandas as pd
-import math
 
 #=== 預估盈餘成長率
-import json
-import re
-import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
-import requests
 from bs4 import BeautifulSoup
 #=== 讀取/創建資料夾
 from pathlib import Path
 #=== 自訂檔
 from crawler import sara_common
+
 
 # 鉅亨網站
 # 安裝：uv pip install requests beautifulsoup4
@@ -38,36 +35,49 @@ from crawler import sara_common
 TZ = ZoneInfo('Asia/Taipei')
 SEARCH_URL = 'https://api.cnyes.com/media/api/v1/search'  #搜尋新聞
 
-def upload_data_to_mysql(df: pd.DataFrame):
-    # 定義資料庫連線字串（MySQL 資料庫）
-    # mysql+pymysql 是「用 pymysql 這個驅動連 MySQL」
-    # 格式：mysql+pymysql://使用者:密碼@主機:port/資料庫名稱
-    # 上傳到 mydb, 同學可切換成自己的 database
-    # 密碼要先 quote_plus 做 URL 編碼：連線字串裡 @ 分隔「帳密」與「主機」、: 分隔「主機」與「port」,
-    # 密碼本身含這些符號時（強密碼常見）會把字串切歪, 出現 invalid literal for int() 之類的解析錯誤
+def upload_data_to_mysql_duplicate(df: pd.DataFrame):
     address = f"mysql+pymysql://{MYSQL_ACCOUNT}:{quote_plus(MYSQL_PASSWORD)}@{MYSQL_HOST}:{MYSQL_PORT}/mydb"
 
-    # 建立 SQLAlchemy 引擎物件
     engine = create_engine(address)
+    #engine = create_engine(address, echo=True)  # 除錯時：在終端機顯示 SQL 和交易紀錄
 
-    # 多個 worker 同時首次寫入時，可能同時嘗試建表導致衝突
-    # 第一次失敗後重試一次即可（表已被另一個 worker 建好）
-    try:   # 第一次寫入執行這段 如果失敗 執行except Exception:
-        df.to_sql(
-            "TaiwanStockPrice",  #表名
-            con=engine,    #會一直開著 不用每寫一筆就開關一次連線            
-            if_exists="append",  #如果表已存在，就把資料附加上去（表不存在會自動建立）append 是「一直往後加」會產生重複資料
-            index=False,        #不要把DataFrame的列索引也寫進去, 建表時index/primary通常就建好了
-        )
-    except Exception:
-        df.to_sql(
-            "TaiwanStockPrice",
-            con=engine,
-            if_exists="append",
-            index=False,
-            # chunksize:3000    #每批寫幾筆（預設一次全寫）避免單一巨大 INSERT 撐爆記憶體
-        )
+    metadata = MetaData()
+    stock_price_table = Table(
+        "Cnyes_eps",  # 資料表名稱
+        metadata,
+        Column("公司名稱", VARCHAR(255)),  
+        Column("公司代號", VARCHAR(10) , primary_key=True),  # 主鍵2
+        Column("預估年分", CHAR(4), primary_key=True),       # 主鍵1 
+        Column("區間", VARCHAR(5)),
+        Column("預估EPS", Float),
+        Column("前一年", VARCHAR(4)),
+        Column("前一年EPS", Float),
+        Column("資料來源", VARCHAR(100)),
+        Column("source_url", VARCHAR(255)),
+        Column("新聞發布時間", VARCHAR(50)),
+        Column("抓取日期", Date),
+    )        
+    try:
+        metadata.create_all(engine)
+    except Exception as e:
+        print(f"建立 Cnyes_eps 失敗：{e}")
+        raise
+    
+    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
+    for _, row in df.iterrows():   
+        insert_stmt = insert(stock_price_table).values(**row.to_dict())
 
+        update_stmt = insert_stmt.on_duplicate_key_update(  
+            **{
+                col.name: insert_stmt.inserted[col.name]
+                for col in stock_price_table.columns
+            }
+        )
+        # 執行 SQL 語句，寫入資料庫
+        with engine.begin() as conn: 
+            conn.execute(update_stmt)
+    #=====冪等 SQL end  
+ 
 
 def upload_data_to_bigquery_raw(df: pd.DataFrame):
     # 雙寫的 BigQuery 半邊: 抓完的資料直接 append 進 raw 層（手冊15 詳細介紹）
@@ -295,11 +305,13 @@ def start_clean(df2_cnyes):
     df2_cnyes.info()    #0
 
 
-    #==== 去除標點符號
+    #==== 去除標點符號與其他
     more = df2_cnyes["資料來源"].unique()
     for x in more:
         df2_cnyes["資料來源"] = df2_cnyes["資料來源"].str.strip().replace('/', '')
 
+    #處理小數點
+    df2_cnyes['預估盈餘成長率'] = pd.to_numeric(df2_cnyes['預估盈餘成長率'], errors='coerce').round(2)
     return df2_cnyes
 
 
@@ -361,14 +373,13 @@ def Cnyes_eps_All():
     df2_cnyes = start_clean(df2_cnyes)
     #驗證清理
     df2_cnyes, is_repeat, is_null = verify(df2_cnyes)
-    #存檔
+    
+    #===== 存檔
     file_csv = sara_common.save_cleancsv(df2_cnyes, index=3)
-    
-    
-    # # 雙寫: 同一份資料寫 MySQL（營運用）＋ BigQuery raw 層（分析用）
-    # upload_data_to_mysql(df)
-    # upload_data_to_bigquery_raw(df)
-    # # 手冊16 Spanner 體驗: 有設 SPANNER_INSTANCE 才會多寫一份
-    # upload_data_to_spanner_if_configured(df) 
+    if df2_cnyes.empty:       
+        raise ValueError("MySQL 寫入中止：清理後沒有資料")
+    else:
+        upload_data_to_mysql_duplicate(df2_cnyes) 
+        print('Cnyes_eps 寫入 SQL 成功') 
     
  

@@ -75,7 +75,7 @@ def crawler_finmind_duplicate(stock_id):
     parameter = {
         "dataset": "TaiwanStockPrice",
         "data_id": stock_id,
-        "start_date": "2024-01-01",
+        "start_date": "2023-12-01",
         "end_date": "2025-06-17",
     }
     # 發送 HTTP GET 取得資料
