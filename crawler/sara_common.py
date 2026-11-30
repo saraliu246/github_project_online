@@ -41,7 +41,11 @@ def save_rowcsv(df, index):
         
     df = df.copy()
     df["fetched_at"] = today                           # 在資料中加入抓取日期，之後存進 MySQL 也會保留
-    file_path = folder / f"{today}_{table_name}.csv"       # 組合檔案路徑
+    if table_name=='Cnyes_eps':
+        file_path = folder / f"{table_name}.csv"       
+    else:
+        file_path = folder / f"{today}_{table_name}.csv"       
+    
     df.to_csv(file_path, encoding="utf-8", index=False)
     print(df)
     
@@ -51,8 +55,11 @@ def save_rowcsv(df, index):
 #=== 讀取 raw > Cnyes_eps
 def read_rawcsv(index):
     table_name = table_names[index]
-    folder = Path("data/raw") / table_name  # 指定資料夾
-    files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
+    folder = Path("data/raw") / table_name  # 指定資料夾 
+    if table_name == "Cnyes_eps":
+        files = sorted(folder.glob(f"{table_name}.csv"))  
+    else:
+        files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
 
     # 檢查是否有檔案
     if not files:
@@ -63,7 +70,7 @@ def read_rawcsv(index):
         df = pd.read_csv(file, dtype=str, encoding="utf-8-sig")
         data_list.append(df)
 
-    df = pd.concat(data_list, ignore_index=True)  # 合併所有日期
+    df = pd.concat(data_list, ignore_index=True) 
     print(f"已讀取 {len(files)} 個檔案，合併後共 {len(df)} 筆")
     
     return df
@@ -73,17 +80,15 @@ def read_rawcsv(index):
 def save_cleancsv(df, index):
     table_name = table_names[index]
 
-    # 建立 data/clean 資料夾
     folder = Path("data") / "clean"
     if not os.path.exists(folder):
         os.makedirs(folder)
 
-    # 把清洗後的資料存成 CSV
-    file_path = folder / f"clean_{table_name}.csv"
-    df.to_csv(file_path, encoding="utf-8", index=False)
+    file_csv  = folder / f"clean_{table_name}.csv"
+    df.to_csv(file_csv, encoding="utf-8", index=False)
     
-    print(f"已儲存：{file_path}")
-    return file_path
+    print(f"已儲存：{file_csv}")
+    return file_csv
 
 
 #=== 呼叫request

@@ -23,6 +23,7 @@ import pandas as pd
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
+from ast import literal_eval 
 #=== 讀取/創建資料夾
 from pathlib import Path
 #=== 自訂檔
@@ -56,6 +57,10 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
         Column("source_url", VARCHAR(255)),
         Column("新聞發布時間", VARCHAR(50)),
         Column("抓取日期", Date),
+        Column("預估盈餘成長率", Float),
+        Column("預估2026eps", Float),
+        Column("預估2027eps", Float),
+        Column("預估2028eps", Float),
     )        
     try:
         metadata.create_all(engine)
@@ -108,9 +113,15 @@ def upload_data_to_bigquery_raw(df: pd.DataFrame):
         print(f"BigQuery 寫入失敗（MySQL 不受影響）: {e}")
 
 
+#====鉅亨網站
+# 安裝：uv pip install requests beautifulsoup4
+# 解析單篇新聞的 HTML，檢查公司並取出 EPS 表格
+TZ = ZoneInfo('Asia/Taipei')
+SEARCH_URL = 'https://api.cnyes.com/media/api/v1/search'  #搜尋新聞
+
+
 def parse_eps_table(html, company, stock_id, statistic='中位數'):
-    #====找到新聞 → 打開新聞 → 取出 EPS/中位數或平均值
-    #====回傳新聞標題、發布時間與 EPS
+
     """只讀『市場預估EPS』表，不讀營收表，也不讀括號中的前值。"""
     if statistic not in {'中位數', '平均值', '最高值', '最低值'}:
         raise ValueError('statistic 請用中位數、平均值、最高值或最低值')
@@ -149,10 +160,10 @@ def parse_eps_table(html, company, stock_id, statistic='中位數'):
     return title, published['content'], result
 
 
-def cnyes_eps(company, stock_id, target_year,
-              statistic="中位數", max_pages=5):
 #====挑選文章 → 整理與計算
 #====回傳一筆完整資料字典 result
+def cnyes_eps(company, stock_id, target_year,
+              statistic="中位數", max_pages=5):
 
     # ===== 1. 搜尋公司的 FactSet EPS 新聞 =====
     stock_id = str(stock_id)
@@ -278,7 +289,6 @@ def cnyes_eps(company, stock_id, target_year,
 
     return result
 
-
 def start_clean(df2_cnyes):
     #==== 去前後空白
     def strip_remove(df2_cnyes):
@@ -325,7 +335,7 @@ def verify(df2_cnyes):
 
     #==== 是否有空值
     is_null =  df2_cnyes.isnull().sum()
-    print(f'是否重複: {is_null}')
+    print(f'是否重複: {is_null}')       #預估盈餘成長率有1筆不處理(網路抓不到資料)
     
     return df2_cnyes, is_repeat, is_null
 
@@ -336,24 +346,40 @@ def verify(df2_cnyes):
 @app.task()
 def Cnyes_eps_All():
     #===== 爬蟲: 
-    # 呼叫 選擇股票代號
-    result = cnyes_eps(company='光寶科', stock_id='2301', target_year=2027, statistic='中位數')
+    #呼叫 選擇股票代號
+    result = cnyes_eps(company='光寶科', stock_id='2301', target_year=2026, statistic='中位數')
     df = pd.DataFrame([result])
-        
-    #存進 raw > Cnyes_eps
+    
+    # 過濾本批重複資料：三個欄位都相同才算重複
+    key_columns = ["published_at", "stock_id", "company"]
+    df["stock_id"] = df["stock_id"].astype("string")
+    df = df.drop_duplicates(subset=key_columns, keep="last")
+    df  
+     
+    #=== 存進 raw > Cnyes_eps
     file_path = sara_common.save_rowcsv(df, index=3)
-    # 程式會先用公司名稱搜尋鉅亨新聞，再核對公司名稱與股票代號 是否為 FactSet 預估新聞。
-    #「市場預估 EPS」表格中的指定年度、指定統計值。
-    # 新聞發布日期，選取搜尋範圍內最新符合的文章。git
-    
-    
+
     #===== 清理
     #讀取 raw > Cnyes_eps
     df2_cnyes = sara_common.read_rawcsv(index=3)
     len(df2_cnyes)
-    
+    #eps_by_year拆欄位:年分/eps預估 
+    eps_by_year = df2_cnyes["eps_by_year"].map(literal_eval)  #字串轉成字典
+    df2_cnyes["eps_by_year"] = eps_by_year                    
+    print(type(df2_cnyes["eps_by_year"].iloc[0]))
+
+    for x, value in df2_cnyes["eps_by_year"].items():
+        print(x, value)
+        
+        for key, val in value.items():
+            key_name = f"預估{key}eps"
+            df2_cnyes.loc[x, key_name] = val
+            print(key_name, val)
+            
+    df2_cnyes.head(20)
+
     #統一欄位名稱
-    df2_cnyes_columns = ['eps_by_year', 'forecast_growth_pct', 'growth_basis','title']
+    df2_cnyes_columns = ['eps_by_year', 'growth_basis','title']
     df2_cnyes = df2_cnyes.drop(df2_cnyes_columns,axis=1)
     df2_cnyes = df2_cnyes.rename(columns={
         "company":"公司名稱",
@@ -363,6 +389,7 @@ def Cnyes_eps_All():
         "forecast_eps":"預估EPS",
         "base_year":"前一年",
         "base_forecast_eps":"前一年EPS",
+        "forecast_growth_pct":"預估盈餘成長率",
         "source":"資料來源",
         "published_at":"新聞發布時間",
         "fetched_at":"抓取日期"

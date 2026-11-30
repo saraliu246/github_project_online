@@ -10,8 +10,7 @@ BlockingScheduler 的 scheduler.start() 會「卡住」主執行緒——
 啟動方式：
     uv run crawler/scheduler_blocking.py
 """
-# 匯入 APScheduler 的「阻塞式」排程器。
-# Blocking 的意思是：scheduler.start() 會卡住主執行緒、程式停在該行專心當排程器。
+#1. BlockingScheduler可以一直讓主程式活著
 # 對照 BackgroundScheduler（見 scheduler.py）：那一版 start() 之後程式會繼續往下走。
 from apscheduler.schedulers.blocking import BlockingScheduler
 
@@ -42,6 +41,7 @@ def send_crawler_stock_price_task():
 
 
 def main():
+    #2. BlockingScheduler可以一直讓主程式活著
     # 建立阻塞式排程器。timezone 一定要明寫：
     # 不寫的話會用系統時區，容器和雲端主機常常是 UTC，跟台北差 8 小時，
     # 排 18:00 的工作會在台北時間凌晨 2 點才跑。
@@ -78,7 +78,7 @@ def main():
     # 啟動排程器。Blocking 版的 start() 會卡住主執行緒——
     # 程式停在這一行專心跑排程，這行之後的任何程式碼都不會被執行，
     # 所以這一版不需要 while True 保活迴圈。
-    scheduler.start()
+    scheduler.start()  #3.BlockingScheduler可以一直讓主程式活著
 
 
 if __name__ == "__main__":
