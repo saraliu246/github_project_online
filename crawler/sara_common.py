@@ -42,7 +42,7 @@ def save_rowcsv(df, index):
     df = df.copy()
     df["fetched_at"] = today                           # 在資料中加入抓取日期，之後存進 MySQL 也會保留
     if table_name=='Cnyes_eps':
-        file_path = folder / f"{table_name}.csv"       
+        file_path = folder / f"{table_name}.csv"      
     else:
         file_path = folder / f"{today}_{table_name}.csv"       
     
@@ -61,7 +61,6 @@ def read_rawcsv(index):
     else:
         files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
 
-    # 檢查是否有檔案
     if not files:
         raise FileNotFoundError(f"找不到 CSV：{folder}")
 
@@ -70,7 +69,7 @@ def read_rawcsv(index):
         df = pd.read_csv(file, dtype=str, encoding="utf-8-sig")
         data_list.append(df)
 
-    df = pd.concat(data_list, ignore_index=True) 
+    df = pd.concat(data_list, ignore_index=True)  # 合併所有日期
     print(f"已讀取 {len(files)} 個檔案，合併後共 {len(df)} 筆")
     
     return df
@@ -86,9 +85,6 @@ def save_cleancsv(df, index):
 
     file_csv  = folder / f"clean_{table_name}.csv"
     df.to_csv(file_csv, encoding="utf-8", index=False)
-    
-    print(f"已儲存：{file_csv}")
-    return file_csv
 
 
 #=== 呼叫request
@@ -110,7 +106,7 @@ def com_request(url):
         raise
 
     print(type(content))  # b' 開頭代表是 bytes型態: 0101...一長串壓縮過的純文字
-    content = json.loads(content) #轉成字典
+    content = json.loads(content) 
     print(type(content))  
-    return content 
+    return content
 

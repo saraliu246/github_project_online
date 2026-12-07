@@ -1,8 +1,5 @@
 from sqlalchemy import create_engine  # 建立資料庫連線的工具（SQLAlchemy）
-from sqlalchemy import BigInteger, Column, Date, DateTime, Float, MetaData, String, Table, VARCHAR, CHAR
-# from sqlalchemy.dialects.mysql import (
-#     insert,
-# )  # 專用於 MySQL 的 insert 語法，可支援 on_duplicate_key_update
+from sqlalchemy import MetaData, Table
 from sqlalchemy.dialects.mysql import insert
 from urllib.parse import quote_plus  # 密碼含 @ : % 等符號時要先做 URL 編碼才能進連線字串
 from crawler.config import (
@@ -11,13 +8,13 @@ from crawler.config import (
     MYSQL_HOST,
     MYSQL_PASSWORD,
     MYSQL_PORT,
-    SPANNER_INSTANCE,
 )
 from crawler.sara_worker import app
 #=== sara
 import os, json, ssl, re, time, math, requests
 import urllib.request as req
 import pandas as pd
+from pathlib import Path
 
 #=== 預估盈餘成長率
 from datetime import datetime
@@ -30,43 +27,56 @@ from crawler import sara_common
 
 
 def upload_data_to_mysql_duplicate(df: pd.DataFrame):
+    # 建立 MySQL 連線池，供建表與後續資料寫入共用。
     address = f"mysql+pymysql://{MYSQL_ACCOUNT}:{quote_plus(MYSQL_PASSWORD)}@{MYSQL_HOST}:{MYSQL_PORT}/mydb"
-
     engine = create_engine(address)
-    #engine = create_engine(address, echo=True)  # 除錯時：在終端機顯示 SQL 和交易紀錄
 
-    metadata = MetaData()
-    stock_price_table = Table(
-        "Peg",  # 資料表名稱
-        metadata,
-        Column("公司名稱", VARCHAR(255), primary_key=True),  # 主鍵1 
-        Column("公司代號",  VARCHAR(10)),       
-        Column("股價日期",  Date, primary_key=True),    # 主鍵2
-        Column("股價",  Float),
-        Column("2027年預估本益比", Float),
-        Column("預估盈餘成長率(百分比)", Float),
-        Column("PEG", Float),
-        Column("PEG分級", VARCHAR(5)),
-        
-    )        
+    #這是透過 SQLAlchemy engine.raw_connection() 取得底層 DBAPI 連線，再用 cursor.execute() 執行原生 SQL CREATE TABLE 的建表方式
+    # 若 Peg 表不存在則建立，並以公司代號與預估年分的唯一鍵防止重複資料。
+    conn = engine.raw_connection()
     try:
-        metadata.create_all(engine)
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS `Peg` (
+                    `公司名稱` VARCHAR(100), 
+                    `公司代號` VARCHAR(10),
+                    `股價日期` DATE NULL,
+                    `預估年分` CHAR(4) ,
+                    `預估EPS` FLOAT NULL,
+                    `股價` FLOAT NULL,
+                    `預估本益比` FLOAT NULL,
+                    `預估盈餘成長率(百分比)` FLOAT NULL,
+                    `PEG` FLOAT NULL,
+                    `PEG分級` VARCHAR(5) NULL,
+                    `新聞發布時間` DATETIME NULL,
+                    CONSTRAINT `UK_peg`
+                        UNIQUE KEY (`公司代號`, `預估年分`)
+                ) 
+            """)
+        conn.commit()
     except Exception as e:
         print(f"建立 Peg 失敗：{e}")
         raise
+    finally:
+        conn.close()
     
-    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
-    for _, row in df.iterrows():   
-        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+    # 讀取資料庫現有的 Peg 表結構，讓 SQLAlchemy 依實際欄位組成寫入語句。
+    metadata = MetaData()
+    stock_price_table = Table("Peg", metadata, autoload_with=engine)
 
-        update_stmt = insert_stmt.on_duplicate_key_update(  
+    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
+    # 逐列新增資料；若複合鍵已存在，更新既有列,不存在則新增一列
+    for _, row in df.iterrows():
+        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+        update_stmt = insert_stmt.on_duplicate_key_update(
             **{
-                col.name: insert_stmt.inserted[col.name]
-                for col in stock_price_table.columns
+                column.name: insert_stmt.inserted[column.name]
+                for column in stock_price_table.columns
             }
         )
-        # 執行 SQL 語句，寫入資料庫
-        with engine.begin() as conn: 
+
+        # 每列使用獨立交易，確保該列寫入成功或回滾。
+        with engine.begin() as conn:  #在一個交易（transaction）裡執行，確保寫入的完整性。
             conn.execute(update_stmt)
     #=====冪等 SQL end  
  
@@ -99,33 +109,35 @@ def upload_data_to_bigquery_raw(df: pd.DataFrame):
         # 分析副本寫入失敗不能擋住爬蟲主職（MySQL 已寫完）, 印明確錯誤方便排查
         print(f"BigQuery 寫入失敗（MySQL 不受影響）: {e}")
 
-
-#=== 讀取資料與計算未來預估本益比
+#====== 讀取資料與計算
 def Get_Peg_Data(company="光寶科", stock_id="2301", target_year=2027):  #沒有另外指定公司，就使用光寶科
 
     # ===== 1. 【讀 CSV】股價與股價日期 =====
     df_daily = pd.read_csv(
-        'data/clean/clean_Comm_daily.csv',
-        dtype={"公司代號": str, "日期": str}  #dtype=指定欄位要用什麼資料型態讀取
+        Path("data") / "clean" / f'clean_{sara_common.table_names[0]}.csv', #日股價 from CSV   
+        dtype={"公司代號": str, "日期": str}  
     )
-
+    # 篩選條件：clean_Comm_daily.csv_公司代號 == 傳入的 stock_id
     daily_rows = df_daily.loc[df_daily["公司代號"] == stock_id].copy()
-    if daily_rows.empty:
+    # 檢查是否有這支股票的資料
+    if daily_rows.empty:                             
         raise ValueError(f"找不到股票代號 {stock_id} 的每日股價資料")
 
-    daily_rows["_排序日期"] = pd.to_datetime(daily_rows["日期"], errors="coerce")
+    daily_rows["_排序日期"] = pd.to_datetime(daily_rows["日期"], errors="coerce")      # 參考來源：clean_Comm_daily.csv_日期，轉成日期格式供排序
     daily_row = daily_rows.sort_values("_排序日期").iloc[-1]
-    price_now = float(
+
+    price_now = float(                               # 參考來源：clean_Comm_daily.csv_收盤價
         str(daily_row["收盤價"]).replace(",", "")     #先轉成文字，是為了使用 .replace()處理逗號；最後再轉成數字，才能做除法等計算。
     )
-    price_date = daily_row["日期"]
+    price_date = daily_row["日期"]                   # 參考來源：clean_Comm_daily.csv_日期
 
     # ===== 2. 【讀 CSV】預估 EPS 與成長率 =====
     df_eps = pd.read_csv(
-        "data/clean/clean_Cnyes_eps.csv",
+        Path("data") / "clean" / f'clean_{sara_common.table_names[3]}.csv', #Cnyes_eps from CSV 
         dtype={"公司代號": str}
     )
-
+    
+    # 四個條件同時符合，才保留整筆資料
     eps_rows = df_eps.loc[
         (df_eps["公司名稱"] == company)
         & (df_eps["公司代號"] == stock_id)
@@ -133,58 +145,59 @@ def Get_Peg_Data(company="光寶科", stock_id="2301", target_year=2027):  #沒�
         & (df_eps["區間"] == "中位數")
     ]
     if eps_rows.empty:
-        available = sorted(df_eps["預估年分"].dropna().unique().tolist())
+        available = sorted(df_eps["預估年分"].dropna().unique().tolist())  
         raise ValueError(
             f"找不到 {company}（{stock_id}）在 {target_year} 年、中位數的預估 EPS；"
             f"目前可用年份：{available}"
         )
     result = eps_rows.iloc[0].to_dict()
     
-    ###forecast_eps預估每股盈餘EPS,from csv
-    forecast_eps = pd.to_numeric(               #轉成數字
+    #### forecast_eps 參考來源：clean_Cnyes_eps.csv_預估EPS
+    forecast_eps = pd.to_numeric(               
         result["預估EPS"], errors="coerce"      #遇到無法轉成數字的內容，改成NaN，不因轉換失敗而報錯
     )
-    ###earnings_growth預估盈餘成長率,from csv
+    ### earnings_growth 參考來源：clean_Cnyes_eps.csv_預估盈餘成長率
     earnings_growth = pd.to_numeric(
-        result.get("forecast_growth_pct"), errors="coerce"
+        result["預估盈餘成長率"], errors="coerce"
     )
 
-    #如果在這找不到盈餘成長率NaN:clean_Cnyes_eps.csv 就自己計算，使用兩年度預估 EPS
-    if pd.isna(earnings_growth):
-        df_annual = pd.read_csv("data/clean/clean_Annual_eps.csv") #讀取年度 EPS 資料
-        df_annual["年度"] = pd.to_numeric(                  
-            df_annual["年度"], errors="coerce"
+    # ===== clean_Cnyes_eps.csv 成長率缺值時，用前一年度 EPS 補算 =====
+    #如果在這找不到盈餘成長率NaN: 就自己計算，使用兩年度預估 EPS
+    if pd.isna(earnings_growth):                # 檢查成長率是否為 NaN
+        df_annual = pd.read_csv(Path("data") / "clean" / f'clean_{sara_common.table_names[2]}.csv'), #參考來源：年度 EPS CSV
+        df_annual["年度"] = pd.to_numeric(
+            df_annual["年度"], errors="coerce"    # 參考來源：clean_Annual_eps.csv_年度
         )
         df_annual["每股盈餘"] = pd.to_numeric(
-            df_annual["每股盈餘"], errors="coerce"
+            df_annual["每股盈餘"], errors="coerce"  # 參考來源：clean_Annual_eps.csv_每股盈餘
         )
-        
-        base_year = target_year - 1         #目標年度為 2026，前一年就是 2025 
-        base_rows = df_annual.loc[          #篩選前一年的 EPS 資料
-            df_annual["年度"] == base_year
+
+        base_year = target_year - 1              # 自行計算：基準年 = 目標年 - 1，例如 2027 - 1 = 2026
+        base_rows = df_annual.loc[
+            df_annual["年度"] == base_year        # 篩選：clean_Annual_eps.csv_年度 == 基準年
         ]
 
-        if not base_rows.empty:             #有找到資料，才取出 EPS
-            base_eps = base_rows.iloc[0]["每股盈餘"]
-            if (                             #資料有效且前一年EPS大於零，才計算成長率
-                pd.notna(forecast_eps)
-                and pd.notna(base_eps)
-                and base_eps > 0
+        if not base_rows.empty:                  # 有找到前一年度的資料
+            base_eps = base_rows.iloc[0]["每股盈餘"]  # 參考來源：clean_Annual_eps.csv_每股盈餘，取符合年度的第一筆
+            if (
+                pd.notna(forecast_eps)           
+                and pd.notna(base_eps)          
+                and base_eps > 0                
             ):
-                earnings_growth = (
-                    forecast_eps / base_eps - 1
-                ) * 100
+                # 自行計算：預估盈餘成長率(%) = (目標年預估 EPS ÷ 前一年每股盈餘 - 1) × 100
+                earnings_growth = (forecast_eps / base_eps - 1) * 100
                 
     # ===== 3. 【自己計算】未來預估本益比 =====
     pe_ratio = float("nan")  # 先設為缺失值，符合條件後再計算
 
-    if pd.notna(forecast_eps) and forecast_eps > 0:
-        pe_ratio = price_now / forecast_eps
+    if pd.notna(forecast_eps) and forecast_eps > 0: 
+        pe_ratio = price_now / forecast_eps      # 自行計算：預估本益比 = 收盤價 ÷ 目標年預估 EPS
 
+    # 收盤價、預估本益比、成長率、股價日期、選中的 EPS 資料
     return price_now, pe_ratio, earnings_growth, price_date, result
 
 
-#===計算 PEG 與分級
+#====== 計算 PEG 與分級
 def Peg(pe_ratio, earnings_growth):
     if (                                    # 無效數值、零或負數不進行分級
         not math.isfinite(pe_ratio)
@@ -208,45 +221,45 @@ def Peg(pe_ratio, earnings_growth):
 
 #=== 整理、儲存與顯示結果
 def Peg_Result(price_now, pe_ratio, earnings_growth,
-               price_date, result, peg, level):
+               price_date, result, peg, level):  
 
-    pe_column = f"{int(result['預估年分'])}年預估本益比"
+    # 參考來源：clean_Cnyes_eps.csv_預估年分，用來組成欄名
+    # pe_column = f"{int(result['預估年分'])}年預估本益比"
 
     df = pd.DataFrame([{
-        "公司名稱": result["公司名稱"],
-        "公司代號": result["公司代號"],
-        "股價日期": price_date,
-        "股價": price_now,
-        pe_column: pe_ratio,
-        "預估盈餘成長率(%)": earnings_growth,
-        "PEG": peg,
-        "PEG分級": level
+        "公司名稱": result["公司名稱"],          # 參考來源：clean_Cnyes_eps.csv_公司名稱
+        "公司代號": result["公司代號"],          # 參考來源：clean_Cnyes_eps.csv_公司代號
+        "股價日期": price_date,                 # 參考來源：clean_Comm_daily.csv_日期
+        "預估年分": int(result["預估年分"]),     # 來源：clean_Cnyes_eps.csv_預估年分
+        "預估EPS": result["預估EPS"],           # 來源：clean_Cnyes_eps.csv_預估EPS
+        "股價": price_now,                       # 參考來源：clean_Comm_daily.csv_收盤價
+        "預估本益比": round(pe_ratio, 2),         # 自行計算：收盤價 ÷ 目標年預估 EPS
+        # 參考來源：clean_Cnyes_eps.csv_預估盈餘成長率
+        # 缺值時自行計算：(目標年預估 EPS ÷ 前一年每股盈餘 - 1) × 100
+        "預估盈餘成長率(百分比)": earnings_growth,
+        "PEG": round(peg, 2),                     # 自行計算：預估本益比 ÷ 成長率百分比數值
+        "PEG分級": level,                         # 自行分級：依 Peg() 設定的 1 和 1.5 門檻
+        "新聞發布時間": result["新聞發布時間"],    # 新增，來源：clean_Cnyes_eps.csv_新聞發布時間
     }])
 
-    # 【寫 CSV】儲存結果
-    # df.to_csv(f"data/clean/clean_Peg.csv", encoding="utf-8", index=False)
-    file_path = sara_common.save_cleancsv(df, index=4)
-    
     return df
 
 
 
 @app.task()
-# def crawler_finmind(stock_id):
 def Peg_All():
     #===呼叫
     # 1. 指定股票代號
     price_now, pe_ratio, earnings_growth, price_date, result = Get_Peg_Data(
         company="光寶科",
         stock_id="2301",
-        target_year=2027
+        target_year=2028
     )
 
     # 2. 計算 PEG 與分級
-    peg, level = Peg(pe_ratio, earnings_growth)  #會抓Get_Peg_Data的pe_ratio..和earnin....
-
-    #===== 存檔
-        df = Peg_Result(
+    peg, level = Peg(pe_ratio, earnings_growth)  
+    # 3. 儲存並顯示結果
+    df = Peg_Result(
         price_now=price_now,
         pe_ratio=pe_ratio,
         earnings_growth=earnings_growth,
@@ -256,14 +269,41 @@ def Peg_All():
         level=level
     )
     df
-    
-    
-    # if df:       
-    #     raise ValueError("MySQL 寫入中止：清理後沒有資料")
-    # else:
-    #     upload_data_to_mysql_duplicate(df) 
-    #     print('Peg 寫入 SQL 成功') 
-        
 
+    #===清理
+    #轉成台灣時區, 在去掉utc字眼 
+    df_date = df['新聞發布時間'].str.len()
+    df_date.value_counts()
+
+    df["新聞發布時間"] = (
+        pd.to_datetime(df["新聞發布時間"], utc=True, errors="coerce")
+        .dt.tz_convert("Asia/Taipei")
+        .dt.tz_localize(None) 
+    )
+    print(df["新聞發布時間"])
+
+    #===== 存檔csv
+    table_name = sara_common.table_names[4]
+    file_path = Path("data") / "clean" / f"clean_{table_name}.csv"
+
+    if file_path.exists():
+        old_df = pd.read_csv(
+            file_path,
+            dtype={"公司代號": str, "預估年分": "Int64"},
+        )
+        
+        df = pd.concat([old_df, df], ignore_index=True)  # 舊資料在前，本次結果加在最後
+
+    df = df.drop_duplicates(
+        subset=["公司代號", "預估年分"], 
+        keep="last",                     # 重複時保留最後一筆，也就是本次結果
+        ignore_index=True,
+    )
+    df[["預估本益比", "PEG"]] = df[["預估本益比", "PEG"]].round(2)
+    # df.rename(columns={'預估盈餘成長率(%)': '預估盈餘成長率(百分比)'}, inplace=True)
+    file_path = sara_common.save_cleancsv(df, index=4)  
+    print('完成peg worker', df)
     
- 
+    #===== 存檔sql 
+    upload_data_to_mysql_duplicate(df)
+    print('完成peg sql', df)

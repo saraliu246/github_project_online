@@ -18,6 +18,7 @@ from crawler.sara_worker import app
 import os, json, ssl, re, time, math, requests
 import urllib.request as req
 import pandas as pd
+import numpy as np
 
 #=== 預估盈餘成長率
 from datetime import datetime
@@ -53,8 +54,8 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
         Column("預估EPS", Float),
         Column("前一年", VARCHAR(4)),
         Column("前一年EPS", Float),
-        Column("資料來源", VARCHAR(100)),
-        Column("source_url", VARCHAR(255)),
+        Column("資料來源", VARCHAR(50)),
+        Column("來源網址", VARCHAR(100)),
         Column("新聞發布時間", VARCHAR(50)),
         Column("抓取日期", Date),
         Column("預估盈餘成長率", Float),
@@ -120,6 +121,8 @@ TZ = ZoneInfo('Asia/Taipei')
 SEARCH_URL = 'https://api.cnyes.com/media/api/v1/search'  #搜尋新聞
 
 
+#====找到新聞 → 打開新聞 → 取出 EPS/中位數或平均值
+#回傳新聞標題、發布時間與 EPS
 def parse_eps_table(html, company, stock_id, statistic='中位數'):
 
     """只讀『市場預估EPS』表，不讀營收表，也不讀括號中的前值。"""
@@ -161,7 +164,7 @@ def parse_eps_table(html, company, stock_id, statistic='中位數'):
 
 
 #====挑選文章 → 整理與計算
-#====回傳一筆完整資料字典 result
+#回傳一筆完整資料字典 result
 def cnyes_eps(company, stock_id, target_year,
               statistic="中位數", max_pages=5):
 
@@ -289,6 +292,7 @@ def cnyes_eps(company, stock_id, target_year,
 
     return result
 
+
 def start_clean(df2_cnyes):
     #==== 去前後空白
     def strip_remove(df2_cnyes):
@@ -311,10 +315,6 @@ def start_clean(df2_cnyes):
     df2_cnyes = duplicate_remove(df2_cnyes)
 
 
-    #==== 去空值 
-    df2_cnyes.info()    #0
-
-
     #==== 去除標點符號與其他
     more = df2_cnyes["資料來源"].unique()
     for x in more:
@@ -322,6 +322,24 @@ def start_clean(df2_cnyes):
 
     #處理小數點
     df2_cnyes['預估盈餘成長率'] = pd.to_numeric(df2_cnyes['預估盈餘成長率'], errors='coerce').round(2)
+    
+    
+    #==== 轉換python的nan, 變成sql可接受的nan
+    # 假缺值字串先變空，再把所有缺值統一轉成 Python 的 None
+    def clean_to_none(df: pd.DataFrame) -> pd.DataFrame:
+        cleaned = df.replace(
+            ["", "None", "none", "NULL", "null", "NaN", "nan", "N/A", "—"], pd.NA
+        )
+        cleaned = cleaned.astype(object).where(pd.notna(cleaned), None)
+        # 保險再清一次浮點數 nan
+        for col in cleaned.columns:
+            cleaned[col] = cleaned[col].apply(
+                lambda v: None if isinstance(v, float) and np.isnan(v) else v
+            )
+        return cleaned
+
+    df2_cnyes = clean_to_none(df2_cnyes)
+    
     return df2_cnyes
 
 
@@ -335,10 +353,20 @@ def verify(df2_cnyes):
 
     #==== 是否有空值
     is_null =  df2_cnyes.isnull().sum()
-    print(f'是否重複: {is_null}')       #預估盈餘成長率有1筆不處理(網路抓不到資料)
+    print(f'是否有空值: {is_null}')  
+    
+    #==== 空值轉SQL 的NAN
+    # 1. 檢查還有沒有任何 nan（印出 0 就過關）
+    records_cnyes = df2_cnyes.to_dict(orient="records")
+    nan_count = sum(
+        1 for row in records_cnyes for v in row.values()
+        if isinstance(v, float) and np.isnan(v)
+    )
+    print("殘留 nan 數量：", nan_count)
+    print("前一年EPS：", repr(records_cnyes[0].get("前一年EPS 有")))
+    print("預估盈餘成長率：", repr(records_cnyes[0].get("預估盈餘成長率 有")))
     
     return df2_cnyes, is_repeat, is_null
-
 
 
 
@@ -347,14 +375,14 @@ def verify(df2_cnyes):
 def Cnyes_eps_All():
     #===== 爬蟲: 
     #呼叫 選擇股票代號
-    result = cnyes_eps(company='光寶科', stock_id='2301', target_year=2026, statistic='中位數')
+    result = cnyes_eps(company='光寶科', stock_id='2301', target_year=2027, statistic='中位數')
     df = pd.DataFrame([result])
     
     # 過濾本批重複資料：三個欄位都相同才算重複
     key_columns = ["published_at", "stock_id", "company"]
     df["stock_id"] = df["stock_id"].astype("string")
     df = df.drop_duplicates(subset=key_columns, keep="last")
-    df  
+    df 
      
     #=== 存進 raw > Cnyes_eps
     file_path = sara_common.save_rowcsv(df, index=3)
@@ -363,9 +391,12 @@ def Cnyes_eps_All():
     #讀取 raw > Cnyes_eps
     df2_cnyes = sara_common.read_rawcsv(index=3)
     len(df2_cnyes)
-    #eps_by_year拆欄位:年分/eps預估 
+    df2_cnyes
+
+    #eps_by_year拆欄位:年分/eps預估
+    from ast import literal_eval  
     eps_by_year = df2_cnyes["eps_by_year"].map(literal_eval)  #字串轉成字典
-    df2_cnyes["eps_by_year"] = eps_by_year                    
+    df2_cnyes["eps_by_year"] = eps_by_year                    #寫回DataFrame
     print(type(df2_cnyes["eps_by_year"].iloc[0]))
 
     for x, value in df2_cnyes["eps_by_year"].items():
@@ -391,11 +422,10 @@ def Cnyes_eps_All():
         "base_forecast_eps":"前一年EPS",
         "forecast_growth_pct":"預估盈餘成長率",
         "source":"資料來源",
+        "source_url":"來源網址",
         "published_at":"新聞發布時間",
         "fetched_at":"抓取日期"
     })
-
-    
     #開始清理
     df2_cnyes = start_clean(df2_cnyes)
     #驗證清理

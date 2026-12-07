@@ -26,16 +26,14 @@ logger.info(f"""
 # 建立 Celery app 實例, "task" 是這個應用程式的名稱
 app = Celery(
     "task",
-    # 載入以下路徑模組註冊的 Celery 任務
     # include: 告訴 Celery 要載入哪些 Python 模組裡的 task
     # 只有列在這裡的模組, 裡面用 @app.task 裝飾的函式才會被註冊為可執行任務
     include=[
         "crawler.sara_task_Comm_daily",  # 共用股票資料
         "crawler.sara_task_Cnyes_eps",   # 預估盈餘成長率
-        "crawler.sara_task_Annual_eps",   # 全年EPS  
-        # "crawler.sara_task_Peg",         # 主題一PEG
-        # "crawler.tasks_crawler_finmind_duplicate",  # FinMind 重複資料檢查任務
-        # "crawler.tasks_crawler_finmind_mongo",  # FinMind 爬蟲寫入 MongoDB（補充F）
+        "crawler.sara_task_Annual_eps",  # 全年EPS  
+        "crawler.sara_task_Peg",         # 主題一PEG
+
     ],
     # 把config那邊的broker串回來: 指定訊息中介的連線網址, Celery 會把任務送到這裡排隊
     # MQ 地址也在這
