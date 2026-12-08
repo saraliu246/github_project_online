@@ -30,7 +30,7 @@ app = Celery(
     # 只有列在這裡的模組, 裡面用 @app.task 裝飾的函式才會被註冊為可執行任務
     include=[
         "crawler.sara_task_Comm_daily",  # 共用股票資料
-        "crawler.sara_task_Cnyes_eps",   # 預估盈餘成長率
+        # "crawler.sara_task_Cnyes_eps",   # 預估盈餘成長率
         "crawler.sara_task_Annual_eps",  # 全年EPS  
         "crawler.sara_task_Peg",         # 主題一PEG
 

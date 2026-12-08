@@ -253,7 +253,7 @@ def Peg_All():
     price_now, pe_ratio, earnings_growth, price_date, result = Get_Peg_Data(
         company="光寶科",
         stock_id="2301",
-        target_year=2028
+        target_year=2027
     )
 
     # 2. 計算 PEG 與分級
