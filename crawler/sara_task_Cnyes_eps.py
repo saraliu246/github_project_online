@@ -293,32 +293,85 @@ def cnyes_eps(company, stock_id, target_year,
     return result
 
 
+def crawer_save_raw():
+    target_year = 2027
+    result = cnyes_eps(
+        company="光寶科",
+        stock_id="2301",
+        target_year=target_year,
+        statistic="中位數",
+    )
+    
+    df = pd.DataFrame([result])
+    df["target_year"] = target_year  # 讓 CSV 知道這筆是預估哪一年
+    df["fetched_at"] = datetime.now(ZoneInfo("Asia/Taipei")).strftime("%Y-%m-%d")
+    
+    # 有舊 CSV 就讀取，第一次執行就從空的 DataFrame 開始
+    table_name = sara_common.table_names[3]
+    raw_path = Path("data") / "raw" / table_name / f"{table_name}.csv"
+
+    old_df = pd.DataFrame()
+    if raw_path.exists():
+        old_df = sara_common.read_rawcsv(index=3)
+
+    #=== 存進 raw > Cnyes_eps
+    # 先去重和合併，有新資料才存檔 
+    df = sara_common.merge_cnyes_csv(df, old_df)
+    if not df.empty:
+        file_path = sara_common.save_rowcsv(df, index=3)
+
+
+def split_rename_col(): 
+    global df2_cnyes
+    #====eps_by_year拆欄位:年分/eps預估
+    from ast import literal_eval  
+    eps_by_year = df2_cnyes["eps_by_year"].map(literal_eval)  #字串轉成字典
+    df2_cnyes["eps_by_year"] = eps_by_year                    #寫回DataFrame
+    print(type(df2_cnyes["eps_by_year"].iloc[0]))
+
+    for x, value in df2_cnyes["eps_by_year"].items():
+        print(x, value)
+        
+        for key, val in value.items():
+            key_name = f"預估{key}eps"
+            df2_cnyes.loc[x, key_name] = val
+            print(key_name, val)
+            
+    df2_cnyes.head(20)
+    
+     #====統一欄位名稱
+    df2_cnyes_columns = ['eps_by_year', 'growth_basis','title']
+    df2_cnyes = df2_cnyes.drop(df2_cnyes_columns,axis=1)
+    df2_cnyes = df2_cnyes.rename(columns={
+        "company":"公司名稱",
+        "stock_id":"公司代號", 
+        "target_year":"預估年分", 
+        "statistic":"區間",
+        "forecast_eps":"預估EPS",
+        "base_year":"前一年",
+        "base_forecast_eps":"前一年EPS",
+        "forecast_growth_pct":"預估盈餘成長率",
+        "source":"資料來源",
+        "source_url":"來源網址",
+        "published_at":"新聞發布時間",
+        "fetched_at":"抓取日期"
+    })       
+
+
 def start_clean(df2_cnyes):
     #==== 去前後空白
     def strip_remove(df2_cnyes):
-        obj = df2_cnyes.select_dtypes(include='string').columns
+        obj = df2_cnyes.select_dtypes(include=['string','object']).columns
         for x in obj:
             df2_cnyes[x] = df2_cnyes[x].str.strip()
         return df2_cnyes
     df2_cnyes= strip_remove(df2_cnyes)
 
 
-    #==== 去重複
-    # 同一家公司、同一新聞發布時間重複時，保留最後一筆
-    def duplicate_remove(df2_cnyes): 
-        df2_cnyes = df2_cnyes.drop_duplicates(
-            subset=["公司名稱", "新聞發布時間"],
-            keep="last"
-        ).reset_index(drop=True)     #重新排列列編號：0、1、2
-        return df2_cnyes
-
-    df2_cnyes = duplicate_remove(df2_cnyes)
-
-
     #==== 去除標點符號與其他
     more = df2_cnyes["資料來源"].unique()
     for x in more:
-        df2_cnyes["資料來源"] = df2_cnyes["資料來源"].str.strip().replace('/', '')
+        df2_cnyes["資料來源"] = df2_cnyes["資料來源"].str.strip().replace('/', '',regex=False)
 
     #處理小數點
     df2_cnyes['預估盈餘成長率'] = pd.to_numeric(df2_cnyes['預估盈餘成長率'], errors='coerce').round(2)
@@ -330,7 +383,7 @@ def start_clean(df2_cnyes):
         cleaned = df.replace(
             ["", "None", "none", "NULL", "null", "NaN", "nan", "N/A", "—"], pd.NA
         )
-        cleaned = cleaned.astype(object).where(pd.notna(cleaned), None)
+        cleaned = cleaned.astype(object).where(pd.notna(cleaned), None) #object維持原本的型態(原數字及數字/原字串及字串),只是原格式是none時轉變為sql可接受的空值
         # 保險再清一次浮點數 nan
         for col in cleaned.columns:
             cleaned[col] = cleaned[col].apply(
@@ -344,13 +397,6 @@ def start_clean(df2_cnyes):
 
 
 def verify(df2_cnyes):
-    #==== 是否有重複
-    df2_cnyes.shape   #原2 剩1筆
-    is_repeat = df2_cnyes.loc[ (df2_cnyes['公司名稱']=='光寶科') &
-                (df2_cnyes['新聞發布時間']=='2025')
-                ]
-    print(f'是否重複: {is_repeat}')
-
     #==== 是否有空值
     is_null =  df2_cnyes.isnull().sum()
     print(f'是否有空值: {is_null}')  
@@ -369,74 +415,60 @@ def verify(df2_cnyes):
     return df2_cnyes, is_repeat, is_null
 
 
+#存檔前比對資料 去重複
+def save_cnyes_toclean(index, new_df=None):
+    table_name = sara_common.table_names[index]
+
+    #有傳入新資料時，先讀舊檔，再比對是否要存檔 
+    if new_df is not None:
+        if table_name != "Cnyes_eps":
+            raise ValueError("表名不是 Cnyes_eps 報錯並停止這次呼叫")
+
+        try:
+            old_df = sara_common.read_cleancsv(index)  # 讀clean.csv
+        except FileNotFoundError:          #如果共用函式回報找不到檔案，就進入這裡
+            old_df = pd.DataFrame()        # 第一次存檔
+
+        df_to_save = sara_common.merge_cnyes_csv(new_df, old_df, is_clean=True)  # 用「公司代號＋預估年分」比對，新資料排在舊資料前面
+
+        if df_to_save.empty:
+            print("沒有可新增的資料，跳過 clean CSV 存檔")
+            return None
+
+        file_csv = sara_common.save_cleancsv(df_to_save, index=index)
+        print('Cnyes_eps 寫入 clean csv 成功') 
+        return file_csv
+
+
 
 # 註冊 task, 有註冊的 task 才可以變成任務發送給 rabbitmq
 @app.task()
 def Cnyes_eps_All():
     #===== 爬蟲: 
     #呼叫 選擇股票代號
-    result = cnyes_eps(company='光寶科', stock_id='2301', target_year=2027, statistic='中位數')
-    df = pd.DataFrame([result])
-    
-    # 過濾本批重複資料：三個欄位都相同才算重複
-    key_columns = ["published_at", "stock_id", "company"]
-    df["stock_id"] = df["stock_id"].astype("string")
-    df = df.drop_duplicates(subset=key_columns, keep="last")
-    df 
+    crawer_save_raw()
      
-    #=== 存進 raw > Cnyes_eps
-    file_path = sara_common.save_rowcsv(df, index=3)
-
     #===== 清理
     #讀取 raw > Cnyes_eps
     df2_cnyes = sara_common.read_rawcsv(index=3)
     len(df2_cnyes)
     df2_cnyes
-
-    #eps_by_year拆欄位:年分/eps預估
-    from ast import literal_eval  
-    eps_by_year = df2_cnyes["eps_by_year"].map(literal_eval)  #字串轉成字典
-    df2_cnyes["eps_by_year"] = eps_by_year                    #寫回DataFrame
-    print(type(df2_cnyes["eps_by_year"].iloc[0]))
-
-    for x, value in df2_cnyes["eps_by_year"].items():
-        print(x, value)
-        
-        for key, val in value.items():
-            key_name = f"預估{key}eps"
-            df2_cnyes.loc[x, key_name] = val
-            print(key_name, val)
-            
-    df2_cnyes.head(20)
-
-    #統一欄位名稱
-    df2_cnyes_columns = ['eps_by_year', 'growth_basis','title']
-    df2_cnyes = df2_cnyes.drop(df2_cnyes_columns,axis=1)
-    df2_cnyes = df2_cnyes.rename(columns={
-        "company":"公司名稱",
-        "stock_id":"公司代號", 
-        "target_year":"預估年分", 
-        "statistic":"區間",
-        "forecast_eps":"預估EPS",
-        "base_year":"前一年",
-        "base_forecast_eps":"前一年EPS",
-        "forecast_growth_pct":"預估盈餘成長率",
-        "source":"資料來源",
-        "source_url":"來源網址",
-        "published_at":"新聞發布時間",
-        "fetched_at":"抓取日期"
-    })
+    
+    #拆年分 轉欄位名稱
+    split_rename_col() 
+   
     #開始清理
     df2_cnyes = start_clean(df2_cnyes)
     #驗證清理
     df2_cnyes, is_repeat, is_null = verify(df2_cnyes)
     
-    #===== 存檔
-    file_csv = sara_common.save_cleancsv(df2_cnyes, index=3)
-    if df2_cnyes.empty:       
-        raise ValueError("MySQL 寫入中止：清理後沒有資料")
-    else:
-        upload_data_to_mysql_duplicate(df2_cnyes) 
-        print('Cnyes_eps 寫入 SQL 成功') 
+    # === 存進 stage > Cnyes_eps 
+    file_csv = save_cnyes_toclean(index=3, new_df=df2_cnyes)   
+           
+    # if df2_cnyes.empty:       
+    #     raise ValueError("MySQL 寫入中止：清理後沒有資料")
+    # else:
+    #     upload_data_to_mysql_duplicate(df2_cnyes) 
+    #     print('Cnyes_eps 寫入 SQL 成功') 
     
  
