@@ -12,8 +12,16 @@ from crawler.sara_task_Annual_eps import Annual_eps_All
 # __name__ ==...只有當你直接執行這支 Producer 腳本（例如 python producer.py）時，底下的工作流才會啟動。
 # 若這支檔案被其他模組 import 匯入，裡面的任務派發不會被意外執行。
 if __name__ == "__main__": 
-    Comm_Daily_All.apply_async(queue="w1") 
-    Annual_eps_All.apply_async(queue="w2")
+    Comm_Daily_All.apply_async(
+        queue="w1",
+        retry=True,
+        countdown=3,
+        ) 
+    Annual_eps_All.apply_async(
+        queue="w2",
+        retry=True,
+        countdown=3,
+        )
     # Cnyes_eps_All.apply_async(queue="w3") 
     print("已派發Comm_Daily_All 和 Cnyes_eps_All 和 Annual_eps_All") 
     

@@ -164,7 +164,7 @@ def Get_Peg_Data(company="光寶科", stock_id="2301", target_year=2027):  #沒�
     # ===== clean_Cnyes_eps.csv 成長率缺值時，用前一年度 EPS 補算 =====
     #如果在這找不到盈餘成長率NaN: 就自己計算，使用兩年度預估 EPS
     if pd.isna(earnings_growth):                # 檢查成長率是否為 NaN
-        df_annual = pd.read_csv(Path("data") / "clean" / f'clean_{sara_common.table_names[2]}.csv'), #參考來源：年度 EPS CSV
+        df_annual = pd.read_csv(Path("data") / "clean" / f'clean_{sara_common.table_names[2]}.csv') #參考來源：年度 EPS CSV
         df_annual["年度"] = pd.to_numeric(
             df_annual["年度"], errors="coerce"    # 參考來源：clean_Annual_eps.csv_年度
         )
@@ -253,7 +253,7 @@ def Peg_All():
     price_now, pe_ratio, earnings_growth, price_date, result = Get_Peg_Data(
         company="光寶科",
         stock_id="2301",
-        target_year=2027
+        target_year=2026
     )
 
     # 2. 計算 PEG 與分級
@@ -282,6 +282,15 @@ def Peg_All():
     )
     print(df["新聞發布時間"])
 
+    #轉成sql可接受的nan
+    def clean_to_none(df: pd.DataFrame) -> pd.DataFrame:
+        cleaned = df.replace(
+            ["", "None", "none", "NULL", "null", "NaN", "nan", "N/A", "—"],
+            pd.NA,
+        )
+        cleaned = cleaned.astype(object).where(pd.notna(cleaned), None)
+        return cleaned
+
     #===== 存檔csv
     table_name = sara_common.table_names[4]
     file_path = Path("data") / "clean" / f"clean_{table_name}.csv"
@@ -301,6 +310,8 @@ def Peg_All():
     )
     df[["預估本益比", "PEG"]] = df[["預估本益比", "PEG"]].round(2)
     # df.rename(columns={'預估盈餘成長率(%)': '預估盈餘成長率(百分比)'}, inplace=True)
+    # 合併、去重及四捨五入後，統一將缺值轉成 Python 的 None
+    df = clean_to_none(df)
     file_path = sara_common.save_cleancsv(df, index=4)  
     print('完成peg worker', df)
     
