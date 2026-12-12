@@ -39,50 +39,57 @@ SEARCH_URL = 'https://api.cnyes.com/media/api/v1/search'  #搜尋新聞
 
 def upload_data_to_mysql_duplicate(df: pd.DataFrame):
     address = f"mysql+pymysql://{MYSQL_ACCOUNT}:{quote_plus(MYSQL_PASSWORD)}@{MYSQL_HOST}:{MYSQL_PORT}/mydb"
-
     engine = create_engine(address)
-    #engine = create_engine(address, echo=True)  # 除錯時：在終端機顯示 SQL 和交易紀錄
-
-    metadata = MetaData()
-    stock_price_table = Table(
-        "Cnyes_eps",  # 資料表名稱
-        metadata,
-        Column("公司名稱", VARCHAR(255)),  
-        Column("公司代號", VARCHAR(10) , primary_key=True),  # 主鍵2
-        Column("預估年分", CHAR(4), primary_key=True),       # 主鍵1 
-        Column("區間", VARCHAR(5)),
-        Column("預估EPS", Float),
-        Column("前一年", VARCHAR(4)),
-        Column("前一年EPS", Float),
-        Column("資料來源", VARCHAR(50)),
-        Column("來源網址", VARCHAR(100)),
-        Column("新聞發布時間", VARCHAR(50)),
-        Column("抓取日期", Date),
-        Column("預估盈餘成長率", Float),
-        Column("預估2026eps", Float),
-        Column("預估2027eps", Float),
-        Column("預估2028eps", Float),
-    )        
+    conn = engine.raw_connection()
     try:
-        metadata.create_all(engine)
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS `Cnyes_eps` (
+                    `公司名稱` VARCHAR(100), 
+                    `公司代號` VARCHAR(10), 
+                    `預估年分` CHAR(4),
+                    `區間` VARCHAR(5) , 
+                    `預估EPS` FLOAT ,
+                    `前一年`VARCHAR(4),
+                    `前一年EPS` FLOAT,
+                    `資料來源` VARCHAR(100),
+                    `來源網址`  VARCHAR(200),
+                    `新聞發布時間` VARCHAR(50),
+                    `抓取日期` DATE,
+                    `預估盈餘成長率` Float,
+                    `預估2026eps` Float,
+                    `預估2027eps` Float,
+                    `預估2028eps` Float,
+                    CONSTRAINT `pk_peg`
+                        PRIMARY KEY (`公司代號`, `預估年分`)
+                ) 
+            """)
+        conn.commit()
     except Exception as e:
-        print(f"建立 Cnyes_eps 失敗：{e}")
+        print(f"建立 Cnyes_eps sql 失敗：{e}")
         raise
+    finally:
+        conn.close()
     
-    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
-    for _, row in df.iterrows():   
-        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+    # 讀取資料庫現有的 Peg 表結構，讓 SQLAlchemy 依實際欄位組成寫入語句。
+    metadata = MetaData()
+    stock_price_table = Table("Cnyes_eps", metadata, autoload_with=engine)
 
-        update_stmt = insert_stmt.on_duplicate_key_update(  
+    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
+    # 逐列新增資料；若複合鍵已存在，更新既有列,不存在則新增一列
+    for _, row in df.iterrows():
+        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+        update_stmt = insert_stmt.on_duplicate_key_update(
             **{
-                col.name: insert_stmt.inserted[col.name]
-                for col in stock_price_table.columns
+                column.name: insert_stmt.inserted[column.name]
+                for column in stock_price_table.columns
             }
         )
-        # 執行 SQL 語句，寫入資料庫
-        with engine.begin() as conn: 
+
+        # 每列使用獨立交易，確保該列寫入成功或回滾。
+        with engine.begin() as conn:  #在一個交易（transaction）裡執行，確保寫入的完整性。
             conn.execute(update_stmt)
-    #=====冪等 SQL end  
+    #=====冪等 SQL end   
  
 
 def upload_data_to_bigquery_raw(df: pd.DataFrame):

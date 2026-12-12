@@ -43,7 +43,11 @@ def save_rowcsv(df, index):
     if table_name != table_names[3] or "fetched_at" not in df.columns: # 盈餘成長率使用
         df["fetched_at"] = today
 
+    # 決定檔名
     if table_name == table_names[3]:
+        file_path = folder / f"{table_name}.csv"
+    elif table_name == table_names[2]:
+        df['擷取日期'] =  today
         file_path = folder / f"{table_name}.csv"
     else:
         file_path = folder / f"{today}_{table_name}.csv"
@@ -53,12 +57,15 @@ def save_rowcsv(df, index):
     return file_path
 
 
+
 #=== 讀取 raw 
 def read_rawcsv(index):
     table_name = table_names[index]
     folder = Path("data/raw") / table_name  # 指定資料夾 
-    if table_name == "Cnyes_eps":
-        files = sorted(folder.glob(f"{table_name}.csv"))  
+    if table_name == table_names[3]:
+        files = sorted(folder.glob(f"{table_name}.csv"))
+    elif table_name == table_names[2]:
+        files = sorted(folder.glob(f"{table_name}.csv"))    
     else:
         files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
 
@@ -77,6 +84,7 @@ def read_rawcsv(index):
     return df
 
 
+
 #=== 存進 stage
 def save_cleancsv(df, index):
     table_name = table_names[index]
@@ -93,6 +101,8 @@ def save_cleancsv(df, index):
     print(f"已儲存stage：{file_csv}")
     return file_csv
 
+
+
 #=== 讀取 stage 
 def read_cleancsv(index):
     table_name = table_names[index]
@@ -104,6 +114,7 @@ def read_cleancsv(index):
     df = pd.read_csv(file_path)
     print(f"已讀取 {file_path.name}，共 {len(df)} 筆")
     return df
+
 
 
 #=== 呼叫request
@@ -130,26 +141,44 @@ def com_request(url):
     return content
 
 
+
 # === 去重複，新資料在前，舊資料在後 
-def merge_cnyes_csv(df, old_df, is_clean=False):
-    if is_clean:
-        key_columns = ["公司代號", "預估年分"]
-        key_types = {"公司代號": "string", "預估年分": "Int32"}
+def merge_csv(df, old_df, table_name, is_clean=False, ):
+    if is_clean and table_name == table_names[4]:   #Peg
+        key_types = {
+            "公司名稱": "string",
+            "公司代號": "string",
+            "預估年分": "Int32",
+        }
+    elif is_clean and table_name == table_names[3]:   #"Cnyes_eps"
+        key_types = {
+            "公司代號": "string",
+            "預估年分": "Int32",
+        }
+    elif table_name == table_names[2]:  #"Annual_eps"
+        key_types = {
+            "symbol": "string",
+            "date": "string",
+        }
     else:
-        key_columns = ["stock_id", "target_year"]
-        key_types = {"stock_id": "string", "target_year": "Int32"}
-    
+        key_types = {
+            "stock_id": "string",
+            "target_year": "Int32",
+        }
 
-    # 1. 統一本批資料的欄位型別，同股票、同年份只留第一筆
+    key_columns = list(key_types)
+
+    # 1. 統一本批資料的欄位型別，同鍵只留第一筆
     df = df.astype(key_types)
     df = df.drop_duplicates(subset=key_columns, keep="first")
 
-    # 2. 用股票代號和預估年份比對舊 CSV
+    # 2. 用這張表的去重欄位比對舊 CSV
     old_keys = old_df.reindex(columns=key_columns).astype(key_types)
     old_index = pd.MultiIndex.from_frame(old_keys)
     new_index = pd.MultiIndex.from_frame(df[key_columns])
     df = df.loc[~new_index.isin(old_index)]
 
+    # 3. 整批都重複時，回傳空的 DataFrame
     if df.empty:
         return df
 
@@ -157,29 +186,24 @@ def merge_cnyes_csv(df, old_df, is_clean=False):
     df = pd.concat([df, old_df], ignore_index=True)
     return df
 
-   
-    
-    if is_clean:
-        key_columns = ["公司代號", "預估年分"]
-        key_types = {"公司代號": "string", "預估年分": "Int32"}
-    else:
-        key_columns = ["stock_id", "target_year"]
-        key_types = {"stock_id": "string", "target_year": "Int32"}
-    
 
-    # 1. 統一本批資料的欄位型別，同股票、同年份只留第一筆
-    df = df.astype(key_types)
-    df = df.drop_duplicates(subset=key_columns, keep="first")
+def save_toclean_nouplicates(index, new_df=None):
+    #當上游爬蟲或資料處理沒有抓到新資料時(df整個就是none時)，避免後續執行不必要的讀檔或合併操作，也能防止 None 傳入 merge_csv 導致屬性或型別錯誤。
+    if new_df is None:  
+        return None
 
-    # 2. 用股票代號和預估年份比對舊 CSV
-    old_keys = old_df.reindex(columns=key_columns).astype(key_types)
-    old_index = pd.MultiIndex.from_frame(old_keys)
-    new_index = pd.MultiIndex.from_frame(df[key_columns])
-    df = df.loc[~new_index.isin(old_index)]
+    table_name = table_names[index]
+    allowed_tables = (table_names[3], table_names[4], table_names[2])  # ("Cnyes_eps", "Peg", "Annual_eps")
+    if table_name not in allowed_tables:  #如果不是..停止執行這支函式
+        raise ValueError(f"表名必須是{table_names[3]} 或 {table_names[4]} 或 {table_names[2]}")
 
-    if df.empty:
-        return df
+    try:
+        old_df = read_cleancsv(index)  #讀取現有的 clean CSV
+    except FileNotFoundError:          #如果檔案尚不存在
+        old_df = pd.DataFrame()        #則建立一個空的 pd.DataFrame() 作為 old_df
 
-    # 4. 新資料排在前面，舊資料排在後面
-    df = pd.concat([df, old_df], ignore_index=True)
-    return df
+    confirm_before_saving = merge_csv(
+        new_df, old_df, table_name=table_name, is_clean=True
+    )
+    return confirm_before_saving
+

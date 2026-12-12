@@ -39,9 +39,9 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS `Peg` (
                     `公司名稱` VARCHAR(100), 
-                    `公司代號` VARCHAR(10),
+                    `公司代號` VARCHAR(10), 
                     `股價日期` DATE NULL,
-                    `預估年分` CHAR(4) ,
+                    `預估年分` CHAR(4) , 
                     `預估EPS` FLOAT NULL,
                     `股價` FLOAT NULL,
                     `預估本益比` FLOAT NULL,
@@ -49,13 +49,13 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
                     `PEG` FLOAT NULL,
                     `PEG分級` VARCHAR(5) NULL,
                     `新聞發布時間` DATETIME NULL,
-                    CONSTRAINT `UK_peg`
-                        UNIQUE KEY (`公司代號`, `預估年分`)
+                    CONSTRAINT `pk_peg`
+                        PRIMARY KEY (`公司代號`, `預估年分`)
                 ) 
             """)
         conn.commit()
     except Exception as e:
-        print(f"建立 Peg 失敗：{e}")
+        print(f"建立 Peg sql失敗：{e}")
         raise
     finally:
         conn.close()
@@ -253,7 +253,7 @@ def Peg_All():
     price_now, pe_ratio, earnings_growth, price_date, result = Get_Peg_Data(
         company="光寶科",
         stock_id="2301",
-        target_year=2026
+        target_year=2027
     )
 
     # 2. 計算 PEG 與分級
@@ -302,9 +302,14 @@ def Peg_All():
         )
         
         df = pd.concat([old_df, df], ignore_index=True)  # 舊資料在前，本次結果加在最後
-
+        
+    # 移除舊 CSV 留下的重複欄位
+    df = df.drop(
+        columns=["預估盈餘成長率(百分比).1"],
+        errors="ignore",
+    )
     df = df.drop_duplicates(
-        subset=["公司代號", "預估年分"], 
+        subset=["公司代號", "預估年分"],  # 兩個欄位都相同才算重複
         keep="last",                     # 重複時保留最後一筆，也就是本次結果
         ignore_index=True,
     )
@@ -312,8 +317,8 @@ def Peg_All():
     # df.rename(columns={'預估盈餘成長率(%)': '預估盈餘成長率(百分比)'}, inplace=True)
     # 合併、去重及四捨五入後，統一將缺值轉成 Python 的 None
     df = clean_to_none(df)
-    file_path = sara_common.save_cleancsv(df, index=4)  
-    print('完成peg worker', df)
+    file_path = sara_common.save_cleancsv(df, index=4)  # 寫回同一份 clean_Peg.csv
+    df
     
     #===== 存檔sql 
     upload_data_to_mysql_duplicate(df)
