@@ -17,6 +17,8 @@ from crawler.sara_worker import app
 #=== sara
 import os, json, ssl, re, time, math, requests
 import urllib.request as req
+from urllib.parse import urlencode
+from urllib.error import HTTPError
 import pandas as pd
 
 #=== 預估盈餘成長率
@@ -43,47 +45,50 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
     #engine = create_engine(address, echo=True)  # 除錯時：在終端機顯示 SQL 和交易紀錄
     #to_sql背後 = 開交易 → 檢查表 →（必要時）建表 → 參數化 INSERT → COMMIT。
     # 看過一次這個 log，「to_sql 是魔法」。確認完記得把echo關回去——正式跑爬蟲時它會把 log 洗到看不見重點。
-    metadata = MetaData()
-    stock_price_table = Table(
-        "Comm_daily",  # 資料表名稱
-        metadata,
-        Column("公司代號", VARCHAR(10), primary_key=True),  # 主鍵1 
-        Column("日期", Date, primary_key=True),            # 主鍵2
-        Column("公司名稱", VARCHAR(255)),
-        Column("收盤價",  Float),
-        Column("最低價", Float),
-    )
-    # ✅ 自動建立資料表（如果不存在才建立）
-    # 兩個任務可能同時執行：A 建表的瞬間 B 也在建，B 會撞 1050 Table already exists
-    # 表已存在就是我們要的狀態，所以吞掉這個錯誤繼續往下寫入         
+    conn = engine.raw_connection()
     try:
-        metadata.create_all(engine)
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS `Comm_daily` ( 
+                    `日期` DATE, 
+                    `公司代號` VARCHAR(10),
+                    `成交量` INT , 
+                    `開盤價` FLOAT ,
+                    `最高價` FLOAT ,
+                    `最低價` FLOAT ,
+                    `收盤價` FLOAT ,
+                    
+                    CONSTRAINT `pk_comm_daily`
+                        PRIMARY KEY (`日期`)
+                ) 
+            """)
+        conn.commit()
     except Exception as e:
-        print(f"建立 Comm_daily 失敗：{e}")
+        print(f"建立Comm_daily sql失敗：{e}")
         raise
+    finally:
+        conn.close()
     
-    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
-    for _, row in df.iterrows():    #不想要index,所以用_
-        # 準備插入這一列
-        # dict: "2330", "date": "2024-01-02", "close": 593.0, ...}
-        # 把這個 dict展開成 values，等同 values(stock_id="2330", date="2024-01-02", ...)
-        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+    # 讀取資料庫現有的 Peg 表結構，讓 SQLAlchemy 依實際欄位組成寫入語句。
+    metadata = MetaData()
+    stock_price_table = Table("Comm_daily", metadata, autoload_with=engine)
 
-        # on_duplicate_key_update是MySQL專屬語法 所有欄位都更新成新值,「主鍵撞到時不要報錯，別製造重複 改成更新 不存在則正常插入 這就是冪等
-        # insert_stmt.inserted[欄位名]：代表「這次原本要插入的新值」（MySQL upsert 的固定寫法）
-        # dict comprehension 對表的每一個欄位都寫一條「欄位 = 新值」
-        update_stmt = insert_stmt.on_duplicate_key_update(  
+    #=====冪等SQL start: 逐列寫入：DataFrame 的每一列各做一次「插入或更新」（upsert）
+    # 逐列新增資料；若複合鍵已存在，更新既有列,不存在則新增一列
+    for _, row in df.iterrows():
+        insert_stmt = insert(stock_price_table).values(**row.to_dict())
+        update_stmt = insert_stmt.on_duplicate_key_update(
             **{
-                col.name: insert_stmt.inserted[col.name]
-                for col in stock_price_table.columns
+                column.name: insert_stmt.inserted[column.name]
+                for column in stock_price_table.columns
             }
         )
 
-        # 執行 SQL 語句，寫入資料庫
+        # 每列使用獨立交易，確保該列寫入成功或回滾。
         with engine.begin() as conn:  #在一個交易（transaction）裡執行，確保寫入的完整性。
             conn.execute(update_stmt)
-    #=====冪等 SQL end  
-    
+    #=====冪等 SQL end 
+
 
 def upload_data_to_bigquery_raw(df: pd.DataFrame):
     # 雙寫的 BigQuery 半邊: 抓完的資料直接 append 進 raw 層（手冊15 詳細介紹）
@@ -114,17 +119,39 @@ def upload_data_to_bigquery_raw(df: pd.DataFrame):
         print(f"BigQuery 寫入失敗（MySQL 不受影響）: {e}")
 
 
+def Comm_Daily ():
+    finmind_url = "https://api.finmindtrade.com/api/v4/data"
+    finmind_params = {
+        "dataset": "TaiwanStockPrice",
+        "data_id": "2301",
+        "start_date": "2026-04-01",
+        "end_date": "2026-12-01",
+    }
+    finmind_data = sara_common.com_request(finmind_url, params=finmind_params)
+
+    if finmind_data.get("msg") != "success":   #FinMind 回傳的JSON是否成功失敗
+        raise RuntimeError(f"FinMind 查詢失敗：{finmind_data.get('msg')}")
+
+    df = pd.DataFrame(finmind_data.get("data", []))
+    df.shape
+    file_path = sara_common.save_rowcsv(df, index=0)
+
+    return df
+
+
 def start_clean(df2_common):
+    #==== 轉型態
+    df2_common["公司代號"] = df2_common["公司代號"].astype(str)
+    print(df2_common["公司代號"].dtype)
+
     #==== 去前後空白
     def strip_remove(df2_common):
         obj = df2_common.select_dtypes(include='string').columns
-        
         for x in obj:
             df2_common[x] = df2_common[x].str.strip()
         return df2_common
     
     df2_common = strip_remove(df2_common)       
-
 
     #==== 去重複
     # 同一家公司、同一日期重複時，保留最後一筆
@@ -137,46 +164,36 @@ def start_clean(df2_common):
 
     df2_common = duplicate_remove(df2_common)
 
-
     #==== 去空值 
-    # 找出「收盤價有缺失值」且「公司名稱不是光寶科」的列，並將其刪除
     total_miss = df2_common.isnull().sum()
-    print(total_miss)
-    print(df2_common[df2_common['收盤價'].isnull()])
-    print(df2_common[df2_common['最低價'].isnull()])
+    print(total_miss)   #0
 
-    def isnull_remove(df2_common):
-        condition = df2_common['收盤價'].isna() & (df2_common['公司名稱'] != '光寶科')
-
-        # 用 ~ 反向選取
-        # df2_common = df2_common[condition]   #富邦上証> true> 富邦上証 被留下了
-        df2_common = df2_common[~condition]   #false
-        return df2_common
-
-    df2_common = isnull_remove(df2_common)
-
-
-    #==== 日期檢查
+    #==== 轉日期格式
     def date_check(df2_common):
         df_date = df2_common['日期'].str.len()
         df_date.value_counts()
-        
     date_check(df2_common)
+        
+    df2_common["日期"] = pd.to_datetime(
+        df2_common["日期"].astype(str),
+        format='mixed'
+    )
+    print(df2_common["日期"].dtype)
 
     # 先將民國 轉成西元
-    year = df2_common['日期'].str[:3].astype(int) + 1911
-    month = df2_common['日期'].str[3:5]
-    day = df2_common['日期'].str[5:8]
-    df2_common['日期'] = pd.to_datetime(
-        year.astype(str) + month + day, format='%Y%m%d'
-    )
+    # year = df2_common['日期'].str[:3].astype(int) + 1911
+    # month = df2_common['日期'].str[3:5]
+    # day = df2_common['日期'].str[5:8]
+    # df2_common['日期'] = pd.to_datetime(
+    #     year.astype(str) + month + day, format='%Y%m%d'
+    # )
     return df2_common
 
 
 def verify(df2_common):
         #==== 是否有重複
-        is_repeat = df2_common.loc[ (df2_common['公司名稱']=='主動國泰動能高息') &
-                (df2_common['日期']=='2026-11-16')
+        is_repeat = df2_common.loc[ (df2_common['公司代號']==2301) &
+                (df2_common['日期']=='2026-11-25')
                 ]
         print(f'找到{len(is_repeat )}筆')
         
@@ -189,8 +206,8 @@ def verify(df2_common):
         print(f'檢查日期格式{is_date}')
 
         #====檢查空白
-        has_leading_space = df2_common['公司名稱'].str.contains(r'^\s', na=False) #開頭是否有空白
-        has_trailing_space = df2_common['公司名稱'].str.contains(r'\s$', na=False) #結尾是否有空白
+        has_leading_space = df2_common['公司代號'].str.contains(r'^\s', na=False) #開頭是否有空白
+        has_trailing_space = df2_common['公司代號'].str.contains(r'\s$', na=False) #結尾是否有空白
         print('前空{}, 筆數{}' .format(has_leading_space, has_leading_space.sum()))
         print('後空{}, 筆數{}' .format(has_trailing_space, has_trailing_space.sum()))
         
@@ -204,41 +221,37 @@ def verify(df2_common):
 # def crawler_finmind(stock_id):
 def Comm_Daily_All():
     #===== 爬蟲
-    def Comm_Daily ():
-        url = f"https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
-        content = sara_common.com_request(url) 
-        df = pd.DataFrame(content)
-        #存進 raw > Cnyes_eps
-        file_path = sara_common.save_rowcsv(df, index=0)
-            
-        return df
+    
     Comm_Daily()
     
     
     #===== 清理
     #讀取 raw > Comm_daily
     df2_common = sara_common.read_rawcsv(index=0)
-    df2_common.tail(15)
+    print(df2_common.tail(15))
+    df2_common.shape
     
     #統一欄位名稱
-    df2_common = df2_common[["Date", "Code", "Name", "ClosingPrice", "LowestPrice"]]
+    df2_common = df2_common[["date", "stock_id", "Trading_Volume", "open", "max", "min", "close"]]
     df2_common = df2_common.rename(columns={
-        "Date":"日期", 
-        "Code":"公司代號", 
-        "Name":"公司名稱", 
-        "ClosingPrice":"收盤價",
-        "LowestPrice":"最低價"
+        "date":"日期", 
+        "stock_id":"公司代號", 
+        "Trading_Volume":"成交量", 
+        "open":"開盤價",
+        "max":"最高價",
+        "min":"最低價",
+        "close":"收盤價",
     })       
     df2_common.info()
     
     #開始清理
     df2_common = start_clean(df2_common)
     #驗證清理
-    is_repeat, is_null, is_date, has_leading_space, has_trailing_space =  verify(df2_common) 
+    is_repeat, is_null, is_date, has_leading_space, has_trailing_space =  verify(df2_common)
     
     
     #===== 存檔
-    file_path = sara_common.save_cleancsv(df2_common, index=0)
+    file_csv  = sara_common.save_cleancsv(df2_common, index=0)
     
     if df2_common.empty:        #檢查 DataFrame 是不是空的(沒有任何一筆資料)
         raise ValueError("MySQL 寫入中止：清理後沒有資料")

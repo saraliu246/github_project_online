@@ -3,6 +3,8 @@ import os
 import json
 import ssl
 import urllib.request as req
+from urllib.error import HTTPError
+from urllib.parse import urlencode
 import pandas as pd
 import math
 
@@ -50,36 +52,32 @@ def save_rowcsv(df, index):
         df['擷取日期'] =  today
         file_path = folder / f"{table_name}.csv"
     else:
-        file_path = folder / f"{today}_{table_name}.csv"
+        file_path = folder / f"{table_name}.csv"
 
     df.to_csv(file_path, encoding="utf-8", index=False)
     print(f"已儲存raw：{file_path}")
     return file_path
 
 
-
 #=== 讀取 raw 
 def read_rawcsv(index):
     table_name = table_names[index]
-    folder = Path("data/raw") / table_name  # 指定資料夾 
+    folder = Path("data/raw") / table_name 
     if table_name == table_names[3]:
         files = sorted(folder.glob(f"{table_name}.csv"))
     elif table_name == table_names[2]:
         files = sorted(folder.glob(f"{table_name}.csv"))    
     else:
-        files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
+        files = sorted(folder.glob(f"{table_name}.csv")) 
+        # files = sorted(folder.glob(f"*_{table_name}.csv"))  # 找出所有日期的 CSV
 
     # 檢查是否有檔案
     if not files:
         raise FileNotFoundError(f"找不到 CSV：{folder}")
 
-    data_list = []
-    for file in files:
-        df = pd.read_csv(file, dtype=str, encoding="utf-8-sig")
-        data_list.append(df)
-
-    df = pd.concat(data_list, ignore_index=True)  # 合併所有日期
-    print(f"已讀取 {len(files)} 個檔案，合併後共 {len(df)} 筆")
+    file_path = files[-1]
+    df = pd.read_csv(file_path, encoding="utf-8")
+    print(f"已讀取 {file_path} 檔案 ")
     
     return df
 
@@ -102,7 +100,6 @@ def save_cleancsv(df, index):
     return file_csv
 
 
-
 #=== 讀取 stage 
 def read_cleancsv(index):
     table_name = table_names[index]
@@ -116,29 +113,33 @@ def read_cleancsv(index):
     return df
 
 
-
 #=== 呼叫request
-def com_request(url):
-    h = {
-        "User-Agent": "Mozilla/5.0"
-    }
-    r = req.Request(url, headers=h)
+def com_request(url, params=None, headers=None, timeout=30):
+    #負責看連線有沒有逾時（timeout）、HTTP 狀態碼成功失敗
+    # 主題二/主題一的共用股票資料使用,若有查詢參數（如 FinMind 的 dataset / data_id / 日期），自動接在 URL 後面
+    if params:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}{urlencode(params)}"
+
+    req_headers = {"User-Agent": "Mozilla/5.0"}
+    if headers:
+        req_headers.update(headers)
+
+    r = req.Request(url, headers=req_headers)
+
     # HTTPS 相容性設定：暫時放寬嚴格的憑證格式檢查
     context = ssl.create_default_context()
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
     try:
-        with req.urlopen(r, context=context, timeout=30) as f: #30秒連線時逾時發出錯誤 如果沒有處理錯誤，這次程式執行就會中斷，不會自動重試。
-            content = f.read()
+        with req.urlopen(r, context=context, timeout=timeout) as f:
+            raw_bytes = f.read()
             print(f"請求成功（HTTP {f.status}）")
     except HTTPError as e:
         print(f"請求失敗（HTTP {e.code}）：{e.reason}")
         raise
 
-    print(type(content))  # b' 開頭代表是 bytes型態: 0101...一長串壓縮過的純文字
-    content = json.loads(content) 
-    print(type(content))  
-    return content
+    return json.loads(raw_bytes.decode("utf-8"))
 
 
 
@@ -146,9 +147,8 @@ def com_request(url):
 def merge_csv(df, old_df, table_name, is_clean=False, ):
     if is_clean and table_name == table_names[4]:   #Peg
         key_types = {
-            "公司名稱": "string",
-            "公司代號": "string",
-            "預估年分": "Int32",
+            "公司代號": "int64",
+            "預估年分": "int64",
         }
     elif is_clean and table_name == table_names[3]:   #"Cnyes_eps"
         key_types = {
@@ -198,12 +198,11 @@ def save_toclean_nouplicates(index, new_df=None):
         raise ValueError(f"表名必須是{table_names[3]} 或 {table_names[4]} 或 {table_names[2]}")
 
     try:
-        old_df = read_cleancsv(index)  #讀取現有的 clean CSV
-    except FileNotFoundError:          #如果檔案尚不存在
-        old_df = pd.DataFrame()        #則建立一個空的 pd.DataFrame() 作為 old_df
+        old_df = read_cleancsv(index)  
+    except FileNotFoundError:          
+        old_df = pd.DataFrame()        
 
     confirm_before_saving = merge_csv(
         new_df, old_df, table_name=table_name, is_clean=True
     )
     return confirm_before_saving
-
