@@ -59,7 +59,7 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
                     `收盤價` FLOAT ,
                     
                     CONSTRAINT `pk_comm_daily`
-                        PRIMARY KEY (`日期`)
+                        PRIMARY KEY (`日期`, `公司代號`)
                 ) 
             """)
         conn.commit()
@@ -119,21 +119,42 @@ def upload_data_to_bigquery_raw(df: pd.DataFrame):
         print(f"BigQuery 寫入失敗（MySQL 不受影響）: {e}")
 
 
-def Comm_Daily ():
+def Comm_Daily(
+    stock_ids: list[str],
+    start_date: str,
+    end_date: str,
+) -> pd.DataFrame:
+    """抓取1個以上的股票，自訂日期區間, 合併存成一個CSV"""
+    if not stock_ids:
+        raise ValueError("stock_ids 至少要傳入一檔股票代號")
+
     finmind_url = "https://api.finmindtrade.com/api/v4/data"
-    finmind_params = {
-        "dataset": "TaiwanStockPrice",
-        "data_id": "2301",
-        "start_date": "2026-04-01",
-        "end_date": "2026-12-01",
-    }
-    finmind_data = sara_common.com_request(finmind_url, params=finmind_params)
+    dfs: list[pd.DataFrame] = []
 
-    if finmind_data.get("msg") != "success":   #FinMind 回傳的JSON是否成功失敗
-        raise RuntimeError(f"FinMind 查詢失敗：{finmind_data.get('msg')}")
+    for stock_id in stock_ids:
+        finmind_params = {
+            "dataset": "TaiwanStockPrice",
+            "data_id": stock_id,
+            "start_date": start_date,
+            "end_date": end_date,
+        }
+        finmind_data = sara_common.com_request(finmind_url, params=finmind_params)
 
-    df = pd.DataFrame(finmind_data.get("data", []))
-    df.shape
+        if finmind_data.get("msg") != "success":
+            raise RuntimeError(
+                f"FinMind 查詢失敗（stock_id={stock_id}）：{finmind_data.get('msg')}"
+            )
+
+        rows = finmind_data.get("data", [])
+        if rows:
+            dfs.append(pd.DataFrame(rows))
+
+    if not dfs:
+        raise ValueError(
+            f"查無任何股價資料：stock_ids={stock_ids}, {start_date} ~ {end_date}"
+        )
+
+    df = pd.concat(dfs, ignore_index=True)
     file_path = sara_common.save_rowcsv(df, index=0)
 
     return df
@@ -220,11 +241,18 @@ def verify(df2_common):
 @app.task()
 # def crawler_finmind(stock_id):
 def Comm_Daily_All():
-    #===== 爬蟲
+    #===== 爬蟲呼叫  
+    target_stocks = ["2301", "2330"]
+    start_date = "2026-01-01"
+    end_date = "2026-12-01"
+
+    df_prices = Comm_Daily(
+        stock_ids=target_stocks,
+        start_date=start_date,
+        end_date=end_date,
+    )
     
-    Comm_Daily()
-    
-    
+
     #===== 清理
     #讀取 raw > Comm_daily
     df2_common = sara_common.read_rawcsv(index=0)
