@@ -71,17 +71,32 @@ def health():
         return {"status": "degraded", "database": f"error: {e}"}  # return dict
 
 
-@app.get("/stocks",  summary="查詢所有上市股票")
+@app.get("/Annual_eps",  summary="光寶科, 各年度EPS查詢")  #Annual_eps 是url路徑名稱
 def list_stocks():
-    """開放那些資料給人查詢"""
+    """用【光寶科】這隻股票做專題demo"""
     # 列出資料庫裡有哪些股票
     sql = """
-        select * 
-        from Comm_daily
+        select *
+        from Annual_eps
     """
     df = pd.read_sql(sql, engine)
     # to_dict(orient="records")：DataFrame → list of dict，
     # FastAPI 會自動把它序列化成 JSON 回給呼叫方
+    return df.to_dict(orient="records")
+
+
+@app.get("/Cnyes_eps",  summary="預估未來, 光寶科的盈餘成長率")  
+def list_stocks():
+    """
+    1. 用【光寶科】這隻股票做專題demo
+    2. 到網路上爬文,法人預估未來的全年EPS(中位數),在跟基期EPS計算出未來的盈餘成長率。
+    3. 預估盈餘成長率 = ((今年預估全年EPS-去年實際全年EPS) / 去年實際全年EPS) * 100%
+    """
+    sql = """
+        select 公司名稱,公司代號,預估年分,區間,預估EPS,前一年,前一年EPS,資料來源,預估盈餘成長率
+        from Cnyes_eps
+    """
+    df = pd.read_sql(sql, engine)
     return df.to_dict(orient="records")
 
 
@@ -90,30 +105,38 @@ def list_stocks():
 #   GET /stocks/2330/prices?start_date=2025-01-01&limit=5
 # 區分原則：資源的「身分」放路徑，對結果的「過濾」放查詢字串
 #=== 歷史價格查詢
-@app.get("/stocks/{stock_id}/prices",  summary="查詢歷史股價")
+@app.get("/Comm_daily",  summary="查詢股票價格,一段日期區間")
 def get_prices(
-    stock_id: str,
+    stock_id: str= Query(description="demo股票選一: 光寶科2301 / 台積電2330"),
     # Query(None) → 選填參數，不給就是 None；description 會顯示在 /docs
-    start_date: str | None = Query(None, description="起始日 YYYY-MM-DD"),
-    end_date: str | None = Query(None, description="結束日 YYYY-MM-DD"),
+    start_date: str | None = Query(None, description="起始日 YYYY-MM-DD (demo日期在這區間任選: 2026-01-01 ~ 2026-12-01)"),
+    end_date: str | None = Query(None, description="結束日 YYYY-MM-DD ((demo日期在這區間任選: 2026-01-01 ~ 2026-12-01)"),
     # Query(30, ge=1, le=1000) → 預設 30、必須介於 1~1000
     # 這行型別註記就是驗證邏輯本體：傳 limit=5000 會被 FastAPI 自動擋下、回 422
     limit: int = Query(30, ge=1, le=1000, description="最多回傳幾筆"),
 ):
-    """查某支股票的歷史股價（可指定日期範圍）"""
+    """
+    1. 查某支股票的歷史股價（可指定日期範圍）
+    2. demo股票: 光寶科2301 / 台積電2330
+    3. demo日期: 2026-01-01 ~ 2026-12-01
+    """
     # 一律用參數化查詢（:stock_id），絕不把使用者輸入拼進 SQL 字串 —— 防 SQL Injection
     # :stock_id 是「佔位符」：值走 params dict 另外送，資料庫永遠把它當「值」處理，
     # 就算有人傳 "2330' OR '1'='1" 也只是一個查不到的股票代碼，變不成 SQL 語法
-    sql = "SELECT date, stock_id, open, max, min, close, spread, Trading_Volume FROM TaiwanStockPrice WHERE stock_id = :stock_id"
+    sql = """
+        select *
+        from Comm_daily 
+        WHERE `公司代號` = :stock_id
+      """
     params = {"stock_id": stock_id}
     # 選填參數有給才加進 WHERE——SQL 條件跟著參數動態長大，但佔位符規則不變
     if start_date:
-        sql += " AND date >= :start_date"
+        sql += " AND `日期` >= :start_date"
         params["start_date"] = start_date
     if end_date:
-        sql += " AND date <= :end_date"
+        sql += " AND `日期` <= :end_date"
         params["end_date"] = end_date
-    sql += " ORDER BY date DESC LIMIT :limit"
+    sql += " ORDER BY `日期` DESC LIMIT :limit"
     params["limit"] = limit
 
     df = pd.read_sql(text(sql), engine, params=params)
@@ -124,17 +147,30 @@ def get_prices(
     return df.to_dict(orient="records")
 
 
-@app.get("/stocks/{stock_id}/latest")
-def get_latest(stock_id: str):
-    """查某支股票的最新一筆收盤資料"""
-    # ORDER BY date DESC LIMIT 1 —— 跟第 8 章 Metabase 數字卡片同一招
-    sql = text(
-        "SELECT date, stock_id, close, spread, Trading_Volume "
-        "FROM TaiwanStockPrice WHERE stock_id = :stock_id "
-        "ORDER BY date DESC LIMIT 1"
+@app.get("/Peg",  summary="光寶科的PEG指標與股價預警")
+def get_latest(
+    stock_id: str = Query(
+        "2301",   # "2301" 預設是2301  #...代表「必填、沒有預設值
+        description="demo股票: 光寶科2301" ,
     )
-    df = pd.read_sql(sql, engine, params={"stock_id": stock_id})
+):
+    """
+    1. 用【光寶科】這隻股票做專題demo
+    2. 以 PEG 指標檢視基本面與估值的匹配度，結合股價預警機制，研判股價是否存在超漲風險。
+    3. 計算方式：預估本益比 ＝ 最新股價 ÷ 目標年度預估EPS，再將預估本益比除以預估盈餘成長率(20% 以 20 代入)，得到 PEG。
+    - 便宜　PEG < 1，代表股價相對於預估盈餘成長率偏低。
+    - 中等　1 ≤ PEG < 1.5，代表股價相對於預估盈餘成長率落在本專題設定的中間區間。
+    - 危險溢價　PEG ≥ 1.5，代表股價相對於預估盈餘成長率偏高，觸發估值警示。
+    """
+    # ORDER BY date DESC LIMIT 1 —— 跟第 8 章 Metabase 數字卡片同一招
+    sql = """
+        select 公司名稱, 公司代號, 股價日期, 預估年分, 預估EPS, 股價, 預估本益比, `預估盈餘成長率(百分比)`, PEG, PEG分級, 新聞發布時間
+        FROM `Peg`
+        WHERE `公司代號` = :stock_id
+        ORDER BY `預估年分` DESC, `股價日期` DESC
+      """
+    df = pd.read_sql(text(sql), engine, params={"stock_id": stock_id})
     if df.empty:
         raise HTTPException(status_code=404, detail=f"找不到 {stock_id} 的資料")
     # 只有一筆，回單一物件（dict）而不是包一層陣列——呼叫方少拆一層
-    return df.to_dict(orient="records")[0]
+    return df.to_dict(orient="records")
