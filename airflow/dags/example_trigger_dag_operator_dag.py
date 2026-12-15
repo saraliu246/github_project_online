@@ -48,7 +48,7 @@ with DAG(
     # 執行主要工作：這裡用 echo 模擬主要 DAG 自己要做的事。
     main_work_task = BashOperator(
         task_id='execute_main_work',
-        bash_command='echo "🚀 執行主要工作..." && echo "✅ 主要工作完成！"',
+        bash_command='echo "🚀 執行主要工作..." && echo "✅ sara01主要工作完成！"',
     )
 
     # 觸發另一支 DAG：由 trigger_dag_id 指定要觸發的目標 DAG。

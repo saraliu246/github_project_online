@@ -69,8 +69,8 @@ with DAG(
     # 結束任務：等所有爬取 task 成功後才印出完成訊息。
     end_task = BashOperator(
         task_id="end_crawler",
-        bash_command="echo 台股爬蟲任務執行完成！",
-        trigger_rule="all_success",  # 只有當全部上游 task 都成功時才執行，任一失敗就不執行
+        bash_command="sara  echo 台股爬蟲任務執行完成！",
+        trigger_rule="全部完成",  # 只有當全部上游 task 都成功時才執行，任一失敗就不執行
     )
 
     # 依賴關係：起始 → 分組節點 → 平行爬取（list）→ 結束。

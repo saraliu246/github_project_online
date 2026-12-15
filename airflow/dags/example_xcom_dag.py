@@ -34,41 +34,36 @@ default_args = {
 }
 
 
-# ===== Python Functions =====
 
 def step1_create_data(**context):
     """
-    步驟1 - 建立資料。
-
-    示範第一種 XCom 用法：函式 return 的值會被 Airflow 自動推送進 XCom，
-    下游 task 之後可用 xcom_pull(task_ids='step1_create_data') 取回。
+    步驟1 - -push造出資料，並用 return 丟進 XCom
     """
     print("📝 步驟1 - 建立資料")
-
     data = {
         'id': random.randint(1000, 9999),
         'name': random.choice(['小明', '小華', '小美']),
         'value': random.randint(10, 100)
     }
-
     print(f"建立的資料：{data}")
 
     # 直接 return，Airflow 會把這個回傳值自動存進 XCom（預設 key 為 return_value）。
+    #如果 Python 函式有 return 值，Airflow 會自動把回傳值存進 XCom
     return data
 
 
 def step2_process_data(**context):
     """
-    步驟2 - 處理資料。
-
-    示範從 XCom 拉取上游資料，再用自訂 key 手動推送處理結果。
+    步驟2 - pull處理資料。
+    拿步驟 1 的資料來算，再用自訂 key 存回去
     """
     print("🔄 步驟2 - 處理資料")
 
-    # 從 context 取出 task_instance，再用 xcom_pull 拉取 step1 的回傳值。
-    # 沒指定 key 時，預設拉的就是上游 return 的值。
-    data = context['task_instance'].xcom_pull(task_ids='step1_create_data')
 
+    # 這裡沒指定 key，Airflow 就會自動去抓預設 'return_value'，順利拿到 step1 的字典
+    #想拿別人的資料(step1的回傳值)存進步驟2 → .xcom_pull(task_ids='來源task_id')（有自訂標籤再加 key='標籤名'）
+    data = context['task_instance'].xcom_pull(task_ids='step1_create_data')
+    # data = context['task_instance'].xcom_pull(task_ids='step1_create_data', key='processed_data')
     print(f"取得資料：{data}")
 
     # 處理資料
@@ -78,29 +73,27 @@ def step2_process_data(**context):
         'processed_value': processed_value,
         'status': 'processed'
     }
-
     print(f"處理結果：{result}")
 
-    # 用自訂 key（processed_data）手動推送，讓下游可以指名拉取這一份資料。
-    context['task_instance'].xcom_push(key='processed_data', value=result)
-
+    #步驟二拿著data算完新的 result 之後，把這個新結果存進 XCom貼上'processed_data' 的標籤 好讓後面的「步驟三」來拿
+    #想自己貼標籤存資料,給步驟3來拿→ .xcom_pull(key='標籤名', value=變數)
+    #xcom_push（放東西）所以你得告訴它放什麼value=result，以及貼哪張標籤key='processed_data'
+    context['task_instance'].xcom_push(key='processed_data', value=result)  
     return "資料處理完成"
 
 
 def step3_combine_data(**context):
     """
-    步驟3 - 合併資料。
-
+    步驟3 - 合併資料。同時跟步驟 1、步驟 2 要資料，拼成最終摘要
     示範一次從多個上游 task 拉取 XCom：一份用預設 key，一份用自訂 key。
     """
     print("🔗 步驟3 - 合併資料")
 
-    ti = context['task_instance']  # 先取出 task_instance，後面重複使用較簡潔
-
-    # 拉取 step1 的回傳值（預設 key）
-    original_data = ti.xcom_pull(task_ids='step1_create_data')
-    # 拉取 step2 用自訂 key 推送的那一份資料，所以要指定 key='processed_data'
-    processed_data = ti.xcom_pull(task_ids='step2_process_data', key='processed_data')
+    ti = context['task_instance']  # 後面重複使用較簡潔
+    
+    #xcom_pull（拿東西）你現在是要把東西拿出來，根本還不知道裡面是什麼、也不需要塞東西進去，所以不用寫 value
+    original_data = ti.xcom_pull(task_ids='step1_create_data')     # 拉取 step1 的回傳值（預設 key）那包原始字典
+    processed_data = ti.xcom_pull(task_ids='step2_process_data', key='processed_data')      # 拉取 step2 用自訂 key 推送的那一份資料，所以要指定 key='processed_data'
 
     # 合併資料
     combined_data = {
