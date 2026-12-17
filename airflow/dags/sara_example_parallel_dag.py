@@ -110,6 +110,3 @@ with DAG(
     #         op_args=[f'task{i+1}'],
     #     )
     #     parallel_tasks.append(task)
-
-    # # 設定依賴關係：start -> 10個平行任務 -> end
-    # start_task >> parallel_tasks >> end_task
