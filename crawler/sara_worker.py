@@ -40,6 +40,7 @@ app = Celery(
     # 格式: pyamqp://帳號:密碼@主機:埠號/
     # 例如: pyamqp://worker:worker@127.0.0.1:5672/
     broker=f"pyamqp://{WORKER_ACCOUNT}:{WORKER_PASSWORD}@{RABBITMQ_HOST}:{RABBITMQ_PORT}/",
+    backend="rpc://",  #讓 Celery 使用既有的 RabbitMQ 傳回結果
 )
 
 # app.conf.task_acks_late = True   # 預設 False

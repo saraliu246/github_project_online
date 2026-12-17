@@ -44,7 +44,7 @@ with DAG(
     dag_id='example_parallel_dag',
     default_args=default_args,
     description='A simple example DAG with parallel tasks',
-    schedule_interval='0 * * * *',      # cron 排程：每個整點（每小時）執行一次
+    schedule_interval='* * * * *',      # cron 排程：每個整點（每小時）執行一次
     start_date=datetime(2024, 1, 1),    # 排程起算日
     catchup=False,  # 不補跑 start_date 到現在漏掉的歷史排程區間
     tags=['example'],
@@ -53,13 +53,14 @@ with DAG(
     # 起始任務：所有平行任務的共同上游。
     start_task = PythonOperator(
         task_id='start',
-        python_callable=hello_world,
+        python_callable=hello_world,   #python_callable=函式名稱(自己寫的檔案)
     )
 
     # 結束任務：所有平行任務的共同下游，等它們全部完成才執行。
     end_task = BashOperator(
         task_id='end',
         bash_command='echo "所有平行任務執行完成！"',
+        
     )
 
     # 以下建立 10 個結構相同的平行任務，差別只在傳入的 task 名稱。

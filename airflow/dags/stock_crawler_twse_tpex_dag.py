@@ -76,7 +76,7 @@ with DAG(
     description="台股上市/上櫃分組爬蟲 DAG - BranchPythonOperator 選組後平行爬取匯合",
     schedule_interval=None,  # 教學用手動觸發；正式排程可改成 cron
     catchup=False,           # 不補跑歷史排程區間
-    max_active_runs=1,       # 同一時間最多一個 DAG run
+    max_active_runs=1,       # 同時最多一個 run 在跑，避免上一輪還沒完下一輪又開。
     tags=["stock", "crawler", "finmind", "branch"],
 ) as dag:
 
@@ -97,7 +97,7 @@ with DAG(
     # 「沒有上游失敗、且至少一個上游成功」就執行——skipped 的那組不會擋住 end。
     end_task = BashOperator(
         task_id="end_crawler",
-        bash_command="echo 上市/上櫃分組爬蟲任務全部完成！",
+        bash_command="sara1 上市/上櫃分組爬蟲任務全部完成！",
         trigger_rule="none_failed_min_one_success",
     )
 
