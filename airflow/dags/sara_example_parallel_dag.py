@@ -83,17 +83,17 @@ with DAG(
     task1 = PythonOperator(
         task_id="task1",
         python_callable=parallel_task,
-        op_args=[Comm_Daily_All, "w1"],
+        op_args=[Comm_Daily_All, "tpex"],
     )
     task2 = PythonOperator(
         task_id="task2",
         python_callable=parallel_task,
-        op_args=[Annual_eps_All, "w2"],
+        op_args=[Annual_eps_All, "tpex"],
     )
     task03 = PythonOperator(
         task_id="task03",
         python_callable=parallel_task,
-        op_args=[Peg_All, "w3"],
+        op_args=[Peg_All, "twse"],
     )
 
 
