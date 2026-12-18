@@ -67,7 +67,7 @@ services:
     <<: *airflow-common
     command: bash -c "exec airflow webserver"
     container_name: airflow-celery-webserver
-    ports: ["8080:8080"]
+    ports: ["8081:8080"]
     depends_on:
       - airflow-celery-init
 
