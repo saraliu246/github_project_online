@@ -39,9 +39,10 @@ def upload_data_to_mysql_duplicate(df: pd.DataFrame):
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS `Annual_eps` ( 
                     `公司代號` VARCHAR(10), 
-                    `抓取日期` DATE ,
                     `年度` CHAR(4) , 
                     `每股盈餘` FLOAT ,
+                    `年增率(百分比)` FLOAT ,
+                    `抓取日期` DATE ,
                     
                     CONSTRAINT `pk_annual_eps`
                         PRIMARY KEY (`公司代號`, `年度`)

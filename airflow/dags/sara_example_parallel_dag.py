@@ -21,7 +21,7 @@ from airflow.operators.bash_operator import BashOperator
 
 from crawler.sara_task_Comm_daily import Comm_Daily_All
 from crawler.sara_task_Annual_eps import Annual_eps_All
-from crawler.sara_task_Cnyes_eps import Cnyes_eps_All
+# from crawler.sara_task_Cnyes_eps import Cnyes_eps_All
 from crawler.sara_task_Peg import Peg_All
 
 
@@ -92,11 +92,11 @@ with DAG(
         python_callable=parallel_task,
         op_args=[Annual_eps_All, "tpex"],
     )
-    task03 = PythonOperator(
-        task_id="task03",
-        python_callable=parallel_task,
-        op_args=[Cnyes_eps_All, "tpex"],
-    )
+    # task03 = PythonOperator(
+    #     task_id="task03",
+    #     python_callable=parallel_task,
+    #     op_args=[Cnyes_eps_All, "tpex"],
+    # )
     task04 = PythonOperator(
         task_id="task04",
         python_callable=parallel_task,
@@ -106,7 +106,8 @@ with DAG(
 
     # 設定依賴關係：task1 與 task2 平行執行, 兩者都完成才進 task03
     # result.get(timeout=1800, propagate=True) 同步等待 Worker 回報結果，所以 Airflow 會等 task1 和 task2 都拿到 Worker 完成訊號、變成 success 之後，才會開始執行 task03
-    start_task >> [task01, task02, task03] >> task04 >>  end_task
+    # start_task >> [task01, task02, task03] >> task04 >>  end_task
+    start_task >> [task01, task02] >> task04 >>  end_task
 
     # 下面被註解掉的寫法效果相同，改用 for 迴圈自動產生 10 個平行任務，
     # parallel_tasks = []
