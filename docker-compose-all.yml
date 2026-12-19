@@ -83,7 +83,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: crawler_twse
-    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=twse@%h -Q twse
+    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname= crawler_twse@%h -Q  crawler_twse
     environment:
       RABBITMQ_HOST: rabbitmq
       MYSQL_HOST: mysql
@@ -105,7 +105,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: crawler_tpex
-    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=tpex@%h -Q tpex
+    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=crawler_tpex@%h -Q crawler_tpex
     environment:
       RABBITMQ_HOST: rabbitmq
       MYSQL_HOST: mysql
