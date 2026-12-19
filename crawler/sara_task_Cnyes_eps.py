@@ -451,31 +451,42 @@ def save_cnyes_toclean(index, new_df=None):
 # 註冊 task, 有註冊的 task 才可以變成任務發送給 rabbitmq
 @app.task()
 def Cnyes_eps_All():
-    #===== 爬蟲: 
-    #呼叫 選擇股票代號
-    crawer_save_raw()
-     
-    #===== 清理
-    #讀取 raw > Cnyes_eps
-    df2_cnyes = sara_common.read_rawcsv(index=3)
-    len(df2_cnyes)
-    df2_cnyes
-    
-    #拆年分 轉欄位名稱
-    split_rename_col() 
-   
-    #開始清理
-    df2_cnyes = start_clean(df2_cnyes)
-    #驗證清理
-    df2_cnyes, is_repeat, is_null = verify(df2_cnyes)
-    
     # === 存進 stage > Cnyes_eps 
-    file_csv = save_cnyes_toclean(index=3, new_df=df2_cnyes)   
+    df2_cnyes= pd.read_csv(f"data/clean/clean_Cnyes_eps.csv")
+    
+    if df2_cnyes.empty:       
+        raise ValueError("MySQL 寫入中止：清理後沒有資料")
+    else:
+        upload_data_to_mysql_duplicate(df2_cnyes) 
+        print('Cnyes_eps 寫入 SQL 成功')    
+
+#爬蟲網站掛掉 500
+# def Cnyes_eps_All():
+#     #===== 爬蟲: 
+#     #呼叫 選擇股票代號
+#     crawer_save_raw()
+     
+#     #===== 清理
+#     #讀取 raw > Cnyes_eps
+#     df2_cnyes = sara_common.read_rawcsv(index=3)
+#     len(df2_cnyes)
+#     df2_cnyes
+    
+#     #拆年分 轉欄位名稱
+#     split_rename_col() 
+   
+#     #開始清理
+#     df2_cnyes = start_clean(df2_cnyes)
+#     #驗證清理
+#     df2_cnyes, is_repeat, is_null = verify(df2_cnyes)
+    
+#     # === 存進 stage > Cnyes_eps 
+#     file_csv = save_cnyes_toclean(index=3, new_df=df2_cnyes)   
            
-    # if df2_cnyes.empty:       
-    #     raise ValueError("MySQL 寫入中止：清理後沒有資料")
-    # else:
-    #     upload_data_to_mysql_duplicate(df2_cnyes) 
-    #     print('Cnyes_eps 寫入 SQL 成功') 
+#     # if df2_cnyes.empty:       
+#     #     raise ValueError("MySQL 寫入中止：清理後沒有資料")
+#     # else:
+#     #     upload_data_to_mysql_duplicate(df2_cnyes) 
+#     #     print('Cnyes_eps 寫入 SQL 成功') 
     
  

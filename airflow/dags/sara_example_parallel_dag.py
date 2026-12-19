@@ -21,7 +21,9 @@ from airflow.operators.bash_operator import BashOperator
 
 from crawler.sara_task_Comm_daily import Comm_Daily_All
 from crawler.sara_task_Annual_eps import Annual_eps_All
+from crawler.sara_task_Cnyes_eps import Cnyes_eps_All
 from crawler.sara_task_Peg import Peg_All
+
 
 # 這支 DAG 裡所有 task 共用的預設參數。
 default_args = {
@@ -80,18 +82,23 @@ with DAG(
     # 以下建立 10 個結構相同的平行任務，差別只在傳入的 task 名稱。
     # op_args 是呼叫 python_callable 時要帶入的位置參數清單，
     # 例如 op_args=['task1'] 等同於呼叫 parallel_task('task1')。
-    task1 = PythonOperator(
-        task_id="task1",
+    task01 = PythonOperator(
+        task_id="task01",
         python_callable=parallel_task,
         op_args=[Comm_Daily_All, "tpex"],
     )
-    task2 = PythonOperator(
-        task_id="task2",
+    task02 = PythonOperator(
+        task_id="task02",
         python_callable=parallel_task,
         op_args=[Annual_eps_All, "tpex"],
     )
     task03 = PythonOperator(
         task_id="task03",
+        python_callable=parallel_task,
+        op_args=[Cnyes_eps_All, "tpex"],
+    )
+    task04 = PythonOperator(
+        task_id="task04",
         python_callable=parallel_task,
         op_args=[Peg_All, "twse"],
     )
@@ -99,7 +106,7 @@ with DAG(
 
     # 設定依賴關係：task1 與 task2 平行執行, 兩者都完成才進 task03
     # result.get(timeout=1800, propagate=True) 同步等待 Worker 回報結果，所以 Airflow 會等 task1 和 task2 都拿到 Worker 完成訊號、變成 success 之後，才會開始執行 task03
-    start_task >> [task1, task2] >> task03 >>  end_task
+    start_task >> [task01, task02, task03] >> task04 >>  end_task
 
     # 下面被註解掉的寫法效果相同，改用 for 迴圈自動產生 10 個平行任務，
     # parallel_tasks = []

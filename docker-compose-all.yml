@@ -53,7 +53,7 @@ services:
       MYSQL_ROOT_PASSWORD: "1234"
       MYSQL_DATABASE: "mydb"
     ports:
-      - '3306:3306'
+      - '3307:3306'
     volumes:
       - mysql-data:/var/lib/mysql
       # volume 第一次建立時自動建 Metabase 設定庫（既有 volume 不會重跑）

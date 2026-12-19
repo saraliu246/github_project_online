@@ -5,7 +5,7 @@
 # apply_async(queue=...) 可以指定任務要送到哪個 queue
 # 對應的 worker 啟動時要加 -Q twse 才會消費 twse queue
 from crawler.sara_task_Comm_daily import Comm_Daily_All
-# from crawler.sara_task_Cnyes_eps import Cnyes_eps_All
+from crawler.sara_task_Cnyes_eps import Cnyes_eps_All
 from crawler.sara_task_Annual_eps import Annual_eps_All
 
 
@@ -22,7 +22,7 @@ if __name__ == "__main__":
         retry=True,
         countdown=3,
         )
-    # Cnyes_eps_All.apply_async(queue="w3") 
+    Cnyes_eps_All.apply_async(queue="w3") 
     print("已派發Comm_Daily_All 和 Cnyes_eps_All 和 Annual_eps_All") 
     
     
