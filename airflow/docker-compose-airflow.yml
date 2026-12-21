@@ -12,6 +12,7 @@ x-airflow-common: &airflow-common
     # （.env 的 127.0.0.1 是給第 1-9 章「程式跑在主機上」的情境用的；
     #   environment 的優先序高於 env_file，所以這裡的值會蓋過 .env。）
     MYSQL_HOST: mysql
+    MYSQL_PORT: "3306"
     RABBITMQ_HOST: rabbitmq
   env_file:
     - ../.env
