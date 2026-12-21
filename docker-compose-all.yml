@@ -100,6 +100,7 @@ services:
         condition: service_healthy
     volumes:
       - ./output:/crawler/output
+      - ./data:/crawler/data        #掛載的單位是「整個資料夾」，不是只掛某一個檔案，所以它會連同底下所有子資料夾一起帶過去。
 
   crawler_tpex:
     build:
