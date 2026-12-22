@@ -78,7 +78,7 @@ services:
         condition: service_healthy
 
   # ===== Celery Workers =====
-  crawler_twse:
+  worker_twse:
     build:
       context: .
       dockerfile: Dockerfile
@@ -100,9 +100,9 @@ services:
         condition: service_healthy
     volumes:
       - ./output:/crawler/output
-      - ./data:/crawler/data        #掛載的單位是「整個資料夾」，不是只掛某一個檔案，所以它會連同底下所有子資料夾一起帶過去。
+      - ./data:/crawler/data        #掛載的單位是data「整個資料夾」，不是只掛某一個檔案，所以它會連同底下所有子資料夾一起帶過去。
 
-  crawler_tpex:
+  worker_tpex:
     build:
       context: .
       dockerfile: Dockerfile
@@ -117,6 +117,7 @@ services:
       SPANNER_PROJECT_ID: ${SPANNER_PROJECT_ID:-}   # 手冊16 Spanner 體驗用，平常不設
       SPANNER_INSTANCE: ${SPANNER_INSTANCE:-}
       SPANNER_DATABASE: ${SPANNER_DATABASE:-stockdb}
+      FINMIND_TOKEN: "${FINMIND_TOKEN:-}"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -124,6 +125,7 @@ services:
         condition: service_healthy
     volumes:
       - ./output:/crawler/output
+      - ./data:/crawler/data
 
   # ===== Airflow =====
   airflow-postgres:

@@ -138,6 +138,10 @@ def Comm_Daily(
             "start_date": start_date,
             "end_date": end_date,
         }
+        finmind_token = os.getenv("FINMIND_TOKEN")  # 加上finmy token 避免出現402(該網站有限制請求次數)
+        if finmind_token:
+            finmind_params["token"] = finmind_token
+
         finmind_data = sara_common.com_request(finmind_url, params=finmind_params)
 
         if finmind_data.get("msg") != "success":

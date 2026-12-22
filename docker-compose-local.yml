@@ -6,6 +6,9 @@ services: # 定義所有要啟動的服務
   rabbitmq: # RabbitMQ 服務，負責訊息佇列管理
     image: rabbitmq:3.13-management-alpine # 使用帶有管理介面的 RabbitMQ 映像檔
     container_name: rabbitmq
+    networks:
+      - default
+      - my_network
     restart: unless-stopped
     ports:
       - "5672:5672" # 映射 RabbitMQ 的訊息傳遞連接埠（預設 port）
@@ -27,9 +30,10 @@ services: # 定義所有要啟動的服務
   mysql:
     image: mysql:8.0
     container_name: mysql
+
     restart: unless-stopped
     ports:
-      - "3307:3306"
+      - "${MYSQL_PUBLISHED_PORT:-3307}:${MYSQL_PORT:-3306}"
     environment:
       MYSQL_DATABASE: mydb
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-1234}
@@ -40,7 +44,15 @@ services: # 定義所有要啟動的服務
       # 將 docker container 的 volumes 跟外部 volumes 做連結, 
       # 讓資料不會因為 container close or update 而遺失
     # 設定 mysql 使用原生認證的密碼 hash
-    command: --default-authentication-plugin=mysql_native_password
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --port=${MYSQL_PORT:-3306}
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-P", "${MYSQL_PORT:-3306}", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
 
   phpmyadmin:
     image: phpmyadmin:latest
@@ -50,13 +62,14 @@ services: # 定義所有要啟動的服務
       - "8080:80"
     environment:
       PMA_HOST: mysql
+      PMA_PORT: "${MYSQL_PORT:-3306}"
     depends_on:
       - mysql
 
   worker_twse:
     build: .
     container_name: crawler_twse
-    command: uv run python -m celery -A crawler.worker worker --loglevel=info --hostname=twse@%h -Q twse
+    command: uv run python -m celery -A crawler.sara_worker worker --loglevel=info --hostname=twse@%h -Q twse
     restart: unless-stopped
     environment:
       # ${變數:-預設值} 是 compose 的插值：同目錄 .env（或 shell 環境）有設就用設的值，
@@ -64,6 +77,7 @@ services: # 定義所有要啟動的服務
       - TZ=Asia/Taipei
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
       - MYSQL_HOST=${MYSQL_HOST:-mysql}
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-1234}   # 手冊16 起由部署指令從 Secret Manager 注入
       - GCP_PROJECT_ID=${GCP_PROJECT_ID:-}       # 雙寫用：沒設就略過 BigQuery（手冊15）
       - SPANNER_PROJECT_ID=${SPANNER_PROJECT_ID:-}  # 手冊16 Spanner 體驗用，平常不設
@@ -72,14 +86,18 @@ services: # 定義所有要啟動的服務
       - MONGO_HOST=mongodb   # 補充F: worker 在容器內連 MongoDB 用服務名
       - PYTHONPATH=/crawler
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     volumes:
       - ./output:/crawler/output
+      - ./data:/crawler/data        #掛載的單位是data「整個資料夾」，不是只掛某一個檔案，所以它會連同底下所有子資料夾一起帶過去。
 
   worker_tpex:
     build: .
     container_name: crawler_tpex
-    command: uv run python -m celery -A crawler.worker worker --loglevel=info --hostname=tpex@%h -Q tpex
+    command: uv run python -m celery -A crawler.sara_worker worker --loglevel=info --hostname=tpex@%h -Q tpex
     restart: unless-stopped
     environment:
       # ${變數:-預設值} 是 compose 的插值：同目錄 .env（或 shell 環境）有設就用設的值，
@@ -87,6 +105,7 @@ services: # 定義所有要啟動的服務
       - TZ=Asia/Taipei
       - RABBITMQ_HOST=${RABBITMQ_HOST:-rabbitmq}
       - MYSQL_HOST=${MYSQL_HOST:-mysql}
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-1234}   # 手冊16 起由部署指令從 Secret Manager 注入
       - GCP_PROJECT_ID=${GCP_PROJECT_ID:-}       # 雙寫用：沒設就略過 BigQuery（手冊15）
       - SPANNER_PROJECT_ID=${SPANNER_PROJECT_ID:-}  # 手冊16 Spanner 體驗用，平常不設
@@ -94,10 +113,15 @@ services: # 定義所有要啟動的服務
       - SPANNER_DATABASE=${SPANNER_DATABASE:-stockdb}
       - MONGO_HOST=mongodb   # 補充F: worker 在容器內連 MongoDB 用服務名
       - PYTHONPATH=/crawler
+      - FINMIND_TOKEN=${FINMIND_TOKEN:-}
     depends_on:
-      - rabbitmq
+      rabbitmq:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     volumes:
       - ./output:/crawler/output
+      - ./data:/crawler/data       
 
   producer:
     build: .
@@ -138,6 +162,9 @@ services: # 定義所有要啟動的服務
       ME_CONFIG_BASICAUTH_PASSWORD: "1234"
     depends_on:
       - mongodb
+networks:
+  my_network:
+    external: true
 
 volumes:
   mysql:

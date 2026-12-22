@@ -136,8 +136,9 @@ def com_request(url, params=None, headers=None, timeout=30):
             raw_bytes = f.read()
             print(f"請求成功（HTTP {f.status}）")
     except HTTPError as e:
-        print(f"請求失敗（HTTP {e.code}）：{e.reason}")
-        raise
+        message = f"FinMind API 請求失敗：HTTP {e.code} {e.reason}"
+        print(message)
+        raise RuntimeError(message) from e   #改成帶有狀態碼的 RuntimeError，讓 Airflow 日誌也能看到診斷訊息
 
     return json.loads(raw_bytes.decode("utf-8"))
 
