@@ -78,12 +78,12 @@ services:
         condition: service_healthy
 
   # ===== Celery Workers =====
-  worker_twse:
+  worker_twse:    #終端機下指令的 服務名稱和Image 名 都用這個
     build:
       context: .
       dockerfile: Dockerfile
     container_name: twse
-    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=twse@%h -Q twse
+    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=twse@%h -Q twse   #@前後是容器名,會自動加上所在資料夾名,結果為 crawler_tpex
     environment:
       RABBITMQ_HOST: rabbitmq
       MYSQL_HOST: mysql
@@ -102,12 +102,12 @@ services:
       - ./output:/crawler/output
       - ./data:/crawler/data        #掛載的單位是data「整個資料夾」，不是只掛某一個檔案，所以它會連同底下所有子資料夾一起帶過去。
 
-  worker_tpex:
+  worker_tpex:    
     build:
       context: .
       dockerfile: Dockerfile
     container_name: tpex
-    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=tpex@%h -Q tpex
+    command: uv run celery -A crawler.sara_worker worker --loglevel=info --hostname=tpex@%h -Q tpex  
     environment:
       RABBITMQ_HOST: rabbitmq
       MYSQL_HOST: mysql
