@@ -46,13 +46,11 @@ def hello_world():
 
 
 def parallel_task(celery_task, queue):
-    # 透過 celery_task.apply_async(queue=queue) 把任務丟進 RabbitMQ 的 w1、w2、w3 佇列
+    # 透過 celery_task.apply_async(queue=queue) 非同步把任務丟進 RabbitMQ 的 w1、w2、w3 佇列
     result = celery_task.apply_async(queue=queue)
     print(f"已派送 {celery_task.name} 到 {queue}，task_id={result.id}", flush=True)
 
-    # 等待 Worker 回報結果，最多等 30 分鐘。
-    # 如果 Worker 回報失敗，讓這個 Airflow task 也失敗。
-    # 這需要 Airflow 能連上 Celery 的 result backend,將結果Worker 回報成功/失敗
+    # 同步等待Airflow task 停在這一行，最多等 30 分鐘。Celery 任務成功才繼續，失敗或逾時會讓這次 Airflow task 嘗試失敗。
     result.get(timeout=1800, propagate=True)
     print(f"{celery_task.name} 執行成功！")
     
